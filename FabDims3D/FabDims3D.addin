@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<RevitAddIns>
+  <AddIn Type="Application">
+    <Name>FabDims 3D</Name>
+    <Assembly>FabDims3D\FabDims3D.dll</Assembly>
+    <FullClassName>FabDims3D.App</FullClassName>
+    <ClientId>F2FDC6C0-A80A-49D2-8167-832CF2196422</ClientId>
+    <VendorId>pixeltools</VendorId>
+    <VendorDescription>pixeltools.us</VendorDescription>
+  </AddIn>
+</RevitAddIns>
