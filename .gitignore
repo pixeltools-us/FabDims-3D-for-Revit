@@ -22,8 +22,10 @@ artifacts/
 FabDims3D.bundle/
 FabDims3D.bundle.zip
 
-# Claude Code local settings
+# Claude Code local settings and developer workflow files
 .claude/
+CLAUDE.md
+push.ps1
 
 # Rider
 .idea/
