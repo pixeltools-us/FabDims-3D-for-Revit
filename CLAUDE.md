@@ -17,8 +17,8 @@ This repo is under `pixeltools-us`. Windows Credential Manager has `ix-ath` cach
 
 **Always use the push script:**
 ```powershell
-./push.ps1           # normal push
-./push.ps1 --tags    # push with tags
+powershell -ExecutionPolicy Bypass -File push.ps1           # normal push
+powershell -ExecutionPolicy Bypass -File push.ps1 --tags    # push with tags
 ```
 
 The script fetches the `pixeltools-us` token from gh's keyring at runtime, uses it for the push, then immediately wipes it. No credentials are stored anywhere.
