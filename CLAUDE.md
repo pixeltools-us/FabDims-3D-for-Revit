@@ -11,6 +11,18 @@ Free, open-source Revit add-in for fast 3D work-plane dimensioning on MEP fabric
 **PRD:** `C:\Code\VS\_workspace\prds\SpoolAutoDimensioner\PRD-MASTER.md`
 **Status:** Pre-release — Phase 0 MVP in development
 
+## Git Push
+
+This repo is under `pixeltools-us`. Windows Credential Manager has `ix-ath` cached for github.com, so plain `git push` will fail with a 403.
+
+**Always use the push script:**
+```powershell
+./push.ps1           # normal push
+./push.ps1 --tags    # push with tags
+```
+
+The script fetches the `pixeltools-us` token from gh's keyring at runtime, uses it for the push, then immediately wipes it. No credentials are stored anywhere.
+
 ## Build Commands
 
 ```bash
