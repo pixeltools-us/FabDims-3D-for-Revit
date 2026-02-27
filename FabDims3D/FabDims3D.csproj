@@ -1,0 +1,111 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Configuration list (must match solution configurations) -->
+  <PropertyGroup>
+    <Configurations>Debug.R24;Debug.R25;Debug.R26;Release.R24;Release.R25;Release.R26</Configurations>
+    <Platforms>x64</Platforms>
+  </PropertyGroup>
+
+  <!-- Extract RevitVersion from configuration name -->
+  <PropertyGroup Condition="$(Configuration.Contains('R24'))">
+    <RevitVersion>2024</RevitVersion>
+  </PropertyGroup>
+  <PropertyGroup Condition="$(Configuration.Contains('R25'))">
+    <RevitVersion>2025</RevitVersion>
+  </PropertyGroup>
+  <PropertyGroup Condition="$(Configuration.Contains('R26'))">
+    <RevitVersion>2026</RevitVersion>
+  </PropertyGroup>
+
+  <!-- TargetFramework: 2024=net48, 2025/2026=net8.0-windows -->
+  <PropertyGroup Condition="'$(RevitVersion)' == '2024'">
+    <TargetFramework>net48</TargetFramework>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(RevitVersion)' == '2025' Or '$(RevitVersion)' == '2026'">
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+  </PropertyGroup>
+
+  <!-- Revit version define constants -->
+  <PropertyGroup Condition="'$(RevitVersion)' == '2024' Or '$(RevitVersion)' == '2025' Or '$(RevitVersion)' == '2026'">
+    <DefineConstants>$(DefineConstants);REVIT2024_OR_GREATER</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(RevitVersion)' == '2025' Or '$(RevitVersion)' == '2026'">
+    <DefineConstants>$(DefineConstants);REVIT2025_OR_GREATER</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(RevitVersion)' == '2026'">
+    <DefineConstants>$(DefineConstants);REVIT2026_OR_GREATER</DefineConstants>
+  </PropertyGroup>
+
+  <!-- Common properties -->
+  <PropertyGroup>
+    <LangVersion>latest</LangVersion>
+    <PlatformTarget>x64</PlatformTarget>
+    <OutputType>Library</OutputType>
+    <AssemblyName>FabDims3D</AssemblyName>
+    <RootNamespace>FabDims3D</RootNamespace>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <UseWPF>true</UseWPF>
+    <NoWarn>1701;1702;CA1416</NoWarn>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+  </PropertyGroup>
+
+  <!-- NuGet packages -->
+  <ItemGroup>
+    <PackageReference Include="System.Text.Json" Version="8.*" />
+    <PackageReference Include="JetBrains.Annotations" Version="*"
+                      PrivateAssets="All" ExcludeAssets="runtime" />
+  </ItemGroup>
+
+  <!-- Revit API: compile-only references from local Revit installation -->
+  <ItemGroup>
+    <Reference Include="RevitAPI">
+      <HintPath>C:\Program Files\Autodesk\Revit $(RevitVersion)\RevitAPI.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="RevitAPIUI">
+      <HintPath>C:\Program Files\Autodesk\Revit $(RevitVersion)\RevitAPIUI.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+  <!-- Shared library reference -->
+  <ItemGroup>
+    <ProjectReference Include="..\..\Pixeltools.Shared\Pixeltools.Shared\Pixeltools.Shared.csproj" />
+  </ItemGroup>
+
+  <!-- Pin transitive deps to latest versions for net48 (fixes CVEs from .NET Core 2.1 branch) -->
+  <ItemGroup Condition="$(TargetFramework) == 'net48'">
+    <PackageReference Include="System.Buffers" Version="4.6.1" />
+    <PackageReference Include="System.Memory" Version="4.6.3" />
+    <PackageReference Include="System.Numerics.Vectors" Version="4.6.1" />
+    <PackageReference Include="System.Runtime.CompilerServices.Unsafe" Version="6.1.2" />
+    <PackageReference Include="System.Threading.Tasks.Extensions" Version="4.6.3" />
+    <PackageReference Include="System.ValueTuple" Version="4.6.2" />
+  </ItemGroup>
+
+  <!-- Embedded resources (icons for ribbon buttons) -->
+  <ItemGroup>
+    <Resource Include="Resources\icon16.png" />
+    <Resource Include="Resources\icon32.png" />
+  </ItemGroup>
+
+  <!-- Deploy .addin manifest + DLLs to Revit's Addins folder for auto-load on startup -->
+  <Target Name="DeployToRevitAddins" AfterTargets="AfterBuild"
+          Condition="'$(RevitVersion)' != '' And '$(DeployRevitAddin)' != 'false'">
+    <PropertyGroup>
+      <RevitAddinsFolder>$(AppData)\Autodesk\Revit\Addins\$(RevitVersion)\FabDims3D\</RevitAddinsFolder>
+    </PropertyGroup>
+    <MakeDir Directories="$(RevitAddinsFolder)" />
+    <ItemGroup>
+      <DeployFiles Include="$(TargetDir)*.dll;$(TargetDir)*.pdb" />
+    </ItemGroup>
+    <Copy SourceFiles="@(DeployFiles)" DestinationFolder="$(RevitAddinsFolder)"
+          SkipUnchangedFiles="true" ContinueOnError="WarnAndContinue" />
+    <Copy SourceFiles="$(ProjectDir)FabDims3D.addin"
+          DestinationFolder="$(AppData)\Autodesk\Revit\Addins\$(RevitVersion)\"
+          SkipUnchangedFiles="true" ContinueOnError="WarnAndContinue"
+          Condition="Exists('$(ProjectDir)FabDims3D.addin')" />
+  </Target>
+
+</Project>
