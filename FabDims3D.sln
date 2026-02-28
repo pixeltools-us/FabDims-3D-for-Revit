@@ -5,6 +5,8 @@ VisualStudioVersion = 17.0.31903.59
 MinimumVisualStudioVersion = 10.0.40219.1
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "FabDims3D", "FabDims3D\FabDims3D.csproj", "{D264FA40-4586-4AD5-8D92-D71659AAE149}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "FabDims3D.Tests", "FabDims3D.Tests\FabDims3D.Tests.csproj", "{F5A3B7C2-9E48-4D51-BC60-7A1E2F38D945}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug.R24|x64 = Debug.R24|x64
@@ -27,6 +29,18 @@ Global
 		{D264FA40-4586-4AD5-8D92-D71659AAE149}.Release.R25|x64.Build.0 = Release.R25|x64
 		{D264FA40-4586-4AD5-8D92-D71659AAE149}.Release.R26|x64.ActiveCfg = Release.R26|x64
 		{D264FA40-4586-4AD5-8D92-D71659AAE149}.Release.R26|x64.Build.0 = Release.R26|x64
+		{F5A3B7C2-9E48-4D51-BC60-7A1E2F38D945}.Debug.R24|x64.ActiveCfg = Debug|Any CPU
+		{F5A3B7C2-9E48-4D51-BC60-7A1E2F38D945}.Debug.R24|x64.Build.0 = Debug|Any CPU
+		{F5A3B7C2-9E48-4D51-BC60-7A1E2F38D945}.Debug.R25|x64.ActiveCfg = Debug|Any CPU
+		{F5A3B7C2-9E48-4D51-BC60-7A1E2F38D945}.Debug.R25|x64.Build.0 = Debug|Any CPU
+		{F5A3B7C2-9E48-4D51-BC60-7A1E2F38D945}.Debug.R26|x64.ActiveCfg = Debug|Any CPU
+		{F5A3B7C2-9E48-4D51-BC60-7A1E2F38D945}.Debug.R26|x64.Build.0 = Debug|Any CPU
+		{F5A3B7C2-9E48-4D51-BC60-7A1E2F38D945}.Release.R24|x64.ActiveCfg = Release|Any CPU
+		{F5A3B7C2-9E48-4D51-BC60-7A1E2F38D945}.Release.R24|x64.Build.0 = Release|Any CPU
+		{F5A3B7C2-9E48-4D51-BC60-7A1E2F38D945}.Release.R25|x64.ActiveCfg = Release|Any CPU
+		{F5A3B7C2-9E48-4D51-BC60-7A1E2F38D945}.Release.R25|x64.Build.0 = Release|Any CPU
+		{F5A3B7C2-9E48-4D51-BC60-7A1E2F38D945}.Release.R26|x64.ActiveCfg = Release|Any CPU
+		{F5A3B7C2-9E48-4D51-BC60-7A1E2F38D945}.Release.R26|x64.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.*" />
+    <PackageReference Include="xunit" Version="2.*" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.*">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+    <PackageReference Include="coverlet.collector" Version="6.*">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+  </ItemGroup>
+
+  <!--
+    Link Revit-free Core files directly from the main project.
+    No ProjectReference to FabDims3D — avoids the RevitAPI.dll compile-time dependency.
+    These two files have zero Revit API usage and compile cleanly as plain C#.
+  -->
+  <ItemGroup>
+    <Compile Include="..\FabDims3D\Core\Vec3.cs" Link="Core\Vec3.cs" />
+    <Compile Include="..\FabDims3D\Core\AxisIntersection.cs" Link="Core\AxisIntersection.cs" />
+  </ItemGroup>
+
+</Project>
