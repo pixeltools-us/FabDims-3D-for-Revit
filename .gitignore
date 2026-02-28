@@ -27,6 +27,10 @@ FabDims3D.bundle.zip
 CLAUDE.md
 push.ps1
 
+# Developer-only scripts and notes (not part of the product)
+*.ps1
+MORNING_NOTES.md
+
 # Rider
 .idea/
 

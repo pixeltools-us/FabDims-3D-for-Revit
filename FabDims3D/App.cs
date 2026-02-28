@@ -1,23 +1,203 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Autodesk.Revit.DB;
+using Autodesk.Revit.DB.Events;
 using Autodesk.Revit.UI;
+using Autodesk.Revit.UI.Events;
+using FabDims3D.Core;
 using Pixeltools.Shared.Revit;
 
 namespace FabDims3D
 {
     /// <summary>
     /// FabDims 3D - Revit Add-in
-    /// Registers the Dimension Mode button on the Add-Ins ribbon tab.
+    /// Registers ribbon, DC3D server, ExternalEvent for command re-activation,
+    /// and Idling/DocumentChanged handlers for dimension cycle detection.
     /// </summary>
     public class App : ExternalApplication
     {
+        /// <summary>DC3D server for plane preview overlay. Registered in ApplicationInitialized.</summary>
+        public static PlanePreviewServer PreviewServer { get; private set; }
+
+        private static ExternalEvent _reactivateEvent;
+        private static UIApplication _cachedUiApp;
+
+        // ── Dimension cycle state ────────────────────────────────────────────────
+        private static bool _dimensionCycleActive;
+        private static int _idleCyclesWithNoDimension;
+        private static bool _dimensionPlacedThisCycle;
+        private static bool _anyDimensionPlaced;
+        private const int EscapeIdleThreshold = 12;
+        /// <summary>
+        /// Number of idle cycles after which we stop calling SetRaiseWithoutDelay.
+        /// Issue #5 fix: prevents 100% CPU by only polling aggressively for a short burst.
+        /// </summary>
+        private const int FastPollCycleLimit = 14;
+
         public override void OnStartup()
         {
+            // ── Ribbon ───────────────────────────────────────────────────────
             RibbonPanel panel = Application.CreatePanel("FabDims 3D");
 
-            panel.AddPushButton<Commands.DimensionModeCommand>("Dimension\nMode")
-                .SetImage("/FabDims3D;component/Resources/icon16.png")
-                .SetLargeImage("/FabDims3D;component/Resources/icon32.png")
-                .SetToolTip("Set work plane from fabrication connector and activate Aligned Dimension")
-                .SetLongDescription("Automatically sets the active work plane aligned to the nearest fabrication part connector, then activates Revit's native Aligned Dimension command. Repeats until cancelled.");
+            var dimBtn = panel.AddPushButton<Commands.DimensionModeCommand>("Dimension\nMode");
+            if (dimBtn != null)
+            {
+                try
+                {
+                    dimBtn
+                        .SetImage("pack://application:,,,/FabDims3D;component/Resources/icon16.png")
+                        .SetLargeImage("pack://application:,,,/FabDims3D;component/Resources/icon32.png");
+                }
+                catch { /* icon load failure must not block startup */ }
+                dimBtn
+                    .SetToolTip("Set work plane from fabrication connector and activate Aligned Dimension")
+                    .SetLongDescription("Automatically sets the active work plane aligned to the nearest fabrication part connector, then activates Revit's native Aligned Dimension command. Repeats until cancelled.");
+            }
+
+            panel.AddPushButton<Commands.ConnectorCSPrototype>("Connector\nDiagnostic")
+                ?.SetToolTip("Dump connector coordinate system data for selected FabricationParts")
+                .SetLongDescription("Outputs BasisZ, origin, axis-intersection results, fitting type, and slope for each selected FabricationPart. Useful for validating connector CS alignment.");
+
+            // ── DC3D server: register in ApplicationInitialized (not here — service may not be ready) ──
+            PreviewServer = new PlanePreviewServer();
+            Application.ControlledApplication.ApplicationInitialized += OnApplicationInitialized;
+
+            // ── ExternalEvent for command re-activation ──────────────────────
+            _reactivateEvent = ExternalEvent.Create(new ReactivateHandler());
+        }
+
+        public override void OnShutdown()
+        {
+            try
+            {
+                PreviewServer?.Unregister();
+            }
+            catch { }
+        }
+
+        // ── ApplicationInitialized: register DC3D server ─────────────────────────
+
+        private void OnApplicationInitialized(object sender, Autodesk.Revit.DB.Events.ApplicationInitializedEventArgs e)
+        {
+            PreviewServer?.Register();
+            // Unsubscribe — only need this once
+            Application.ControlledApplication.ApplicationInitialized -= OnApplicationInitialized;
+        }
+
+        // ── Dimension cycle management (called by DimensionModeCommand) ──────────
+
+        /// <summary>
+        /// Subscribes to Idling and DocumentChanged BEFORE PostCommand.
+        /// Called by DimensionModeCommand just before launching AlignedDimension.
+        /// </summary>
+        public static void PrepareForDimensionCycle(UIApplication uiapp)
+        {
+            _cachedUiApp = uiapp;
+            _dimensionCycleActive = true;
+            _idleCyclesWithNoDimension = 0;
+            _dimensionPlacedThisCycle = false;
+            _anyDimensionPlaced = false;
+
+            uiapp.Idling += OnIdling;
+            uiapp.Application.DocumentChanged += OnDocumentChanged;
+        }
+
+        /// <summary>
+        /// Idling handler: polls for dimension cycle completion.
+        /// - If dimension was placed + idle cycle → re-activate command via ExternalEvent
+        /// - If no dimension after N idle cycles → user double-escaped → full deactivation
+        /// PROHIBITED: PostCommand from Idling handler (R2016 SP2+) — use ExternalEvent.Raise()
+        /// </summary>
+        private static void OnIdling(object sender, IdlingEventArgs e)
+        {
+            if (!_dimensionCycleActive) return;
+
+            // Issue #5 fix: only poll aggressively for the first few cycles after
+            // a dimension is placed (to catch re-activation quickly). After that,
+            // let Revit use its default idle frequency to avoid 100% CPU.
+            if (_idleCyclesWithNoDimension < FastPollCycleLimit)
+                e.SetRaiseWithoutDelay();
+
+            if (_dimensionPlacedThisCycle)
+            {
+                // Dimension was placed — re-activate the command
+                _dimensionPlacedThisCycle = false;
+                _idleCyclesWithNoDimension = 0;
+                _anyDimensionPlaced = true;
+
+                DeactivateCycle();
+                _reactivateEvent?.Raise();
+                return;
+            }
+
+            _idleCyclesWithNoDimension++;
+
+            if (_idleCyclesWithNoDimension >= EscapeIdleThreshold)
+            {
+                // User likely pressed Escape to exit the native dimension command
+                DeactivateCycle();
+                // Do NOT raise reactivate event — user wants to fully exit
+            }
+        }
+
+        /// <summary>
+        /// DocumentChanged handler: detects dimension placement.
+        /// Read-only — no transactions allowed in this handler.
+        /// </summary>
+        private static void OnDocumentChanged(object sender, DocumentChangedEventArgs e)
+        {
+            if (!_dimensionCycleActive) return;
+
+            var addedIds = e.GetAddedElementIds();
+            if (addedIds == null || addedIds.Count == 0) return;
+
+            var doc = e.GetDocument();
+            foreach (var id in addedIds)
+            {
+                var elem = doc.GetElement(id);
+                if (elem is Dimension)
+                {
+                    _dimensionPlacedThisCycle = true;
+                    _idleCyclesWithNoDimension = 0;
+                    return;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Unsubscribes all event handlers. Must be called on all exit paths.
+        /// </summary>
+        private static void DeactivateCycle()
+        {
+            _dimensionCycleActive = false;
+            if (_cachedUiApp != null)
+            {
+                try { _cachedUiApp.Idling -= OnIdling; } catch { }
+                try { _cachedUiApp.Application.DocumentChanged -= OnDocumentChanged; } catch { }
+            }
+        }
+
+        // ── ExternalEvent handler for re-activation ──────────────────────────────
+
+        private class ReactivateHandler : IExternalEventHandler
+        {
+            public string GetName() => "FabDims3D Reactivate";
+
+            public void Execute(UIApplication app)
+            {
+                try
+                {
+                    // Issue #3 fix: directly execute the Dimension Mode workflow instead of
+                    // using LookupCommandId with a fragile internal name that varies across
+                    // Revit versions. ExternalEvent context is safe for full API calls.
+                    Commands.DimensionModeCommand.ExecuteFromEvent(app);
+                }
+                catch
+                {
+                    // Re-activation failure is non-critical — user can click the button again
+                }
+            }
         }
     }
 }
