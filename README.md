@@ -1,5 +1,10 @@
 # FabDims 3D for Revit
 
+![GitHub Release](https://img.shields.io/github/v/release/pixeltools-us/FabDims-3D-for-Revit?style=flat-square)
+![License](https://img.shields.io/github/license/pixeltools-us/FabDims-3D-for-Revit?style=flat-square)
+![Revit](https://img.shields.io/badge/Revit-2024%20%7C%202025%20%7C%202026-blue?style=flat-square)
+![.NET](https://img.shields.io/badge/.NET_Framework_4.8_%7C_.NET_8-purple?style=flat-square)
+
 Free, open-source 3D dimensioning for MEP fabrication spools in Revit.
 
 ## What It Does

@@ -1,0 +1,58 @@
+name: Bug Report
+description: Report a problem with the plugin
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting this bug. Please fill out the form below.
+
+  - type: dropdown
+    id: revit-version
+    attributes:
+      label: Revit Version
+      options:
+        - Revit 2024
+        - Revit 2025
+        - Revit 2026
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the bug clearly. What did you expect vs. what actually happened?
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: What were you doing when the bug occurred?
+      placeholder: |
+        1. Open the plugin
+        2. Click '...'
+        3. See error
+    validations:
+      required: true
+
+  - type: textarea
+    id: error-message
+    attributes:
+      label: Error message (if any)
+      description: Paste the exact error text, or attach a screenshot
+      render: shell
+
+  - type: dropdown
+    id: install-source
+    attributes:
+      label: How did you install?
+      options:
+        - Autodesk App Store
+        - Manual install (ZIP download)
+        - Built from source
+    validations:
+      required: true

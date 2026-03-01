@@ -1,0 +1,29 @@
+name: Feature Request
+description: Suggest an improvement or new feature
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem does this solve?
+      description: Describe the workflow frustration or missing capability
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: Suggested solution
+      description: How would you like this to work? (optional)
+
+  - type: dropdown
+    id: revit-version
+    attributes:
+      label: Which Revit version(s)?
+      multiple: true
+      options:
+        - Revit 2024
+        - Revit 2025
+        - Revit 2026
+        - All versions

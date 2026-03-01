@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: General Support
+    url: mailto:support@pixeltools.us
+    about: For questions that aren't bugs or feature requests
+  - name: Pixeltools Website
+    url: https://pixeltools.us
+    about: Product information and documentation
