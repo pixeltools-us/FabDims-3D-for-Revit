@@ -9,6 +9,7 @@ using Autodesk.Revit.UI.Selection;
 using FabDims3D.Core;
 using Pixeltools.Shared.Diagnostics;
 using Pixeltools.Shared.Revit;
+using Pixeltools.Shared.UI.Dialogs;
 
 namespace FabDims3D.Commands
 {
@@ -53,7 +54,7 @@ namespace FabDims3D.Commands
 
                     case UI.ToolMenuAction.SketchPlaneAudit:
                         var auditResult = Core.SketchPlaneAudit.Run(Document, Document.ActiveView);
-                        TaskDialog.Show("FabDims 3D — SketchPlane Audit", auditResult);
+                        DiagnosticOutputWindow.Show("FabDims 3D — SketchPlane Audit", auditResult);
                         break;
 
                     case UI.ToolMenuAction.About:
@@ -315,7 +316,7 @@ namespace FabDims3D.Commands
                             string label = candidates[planeIndex].Label;
                             innerPick = uidoc.Selection.PickObject(
                                 ObjectType.Element, filter,
-                                $"Plane: {label} — Click to cycle, Ctrl+click connector, Space/Esc to accept");
+                                $"Plane: {label} — Click to cycle, Ctrl+click connector, Alt+click 3rd plane, Space/Esc to accept");
                         }
                         catch (Autodesk.Revit.Exceptions.OperationCanceledException)
                         {
@@ -329,8 +330,9 @@ namespace FabDims3D.Commands
                         if (innerPick == null) { accepted = true; break; }
                         var innerElement = doc.GetElement(innerPick.ElementId);
 
-                        // FD-03: Check Ctrl state immediately after pick returns
-                        bool ctrlHeld = KeyboardHook.IsCtrlDown();
+                        // Check modifier key states immediately after pick returns
+                        bool altHeld = KeyboardHook.IsAltDown();
+                        bool ctrlHeld = !altHeld && KeyboardHook.IsCtrlDown(); // Alt overrides Ctrl
 
                         // ── Dimension picked → inherit + accept ───────────────
                         if (innerElement is Dimension)
@@ -355,6 +357,62 @@ namespace FabDims3D.Commands
                             continue;
 
                         bool isSameElement = innerPick.ElementId == currentElementId;
+
+                        // ── Alt+click → activate 3rd (atypical) reference plane ──
+                        // For olets/branches where BasisZ plane is needed.
+                        // First alt-click: places 3rd plane at computed anchor.
+                        // Subsequent alt-clicks on same part: cycle connectors (like Ctrl+click).
+                        if (altHeld)
+                        {
+                            List<Connector> targetConnectors;
+                            if (!isSameElement)
+                            {
+                                // Different part — update tracking
+                                targetConnectors = FittingTypeResolver.GetPhysicalConnectors(innerFabPart);
+                                if (targetConnectors.Count == 0) continue;
+                                connectors = targetConnectors;
+                                classification = FittingTypeResolver.Classify(innerFabPart);
+                                originalAnchor = AnchorComputer.Compute(classification, targetConnectors).Point;
+                                currentElementId = innerPick.ElementId;
+                                ctrlConnectorOrigin = null;
+                            }
+                            else
+                            {
+                                targetConnectors = connectors;
+                            }
+
+                            var nearestConn = FindNearestConnector(targetConnectors, innerPick);
+                            XYZ altAnchor;
+
+                            if (ctrlConnectorOrigin != null &&
+                                IsSameConnectorOrigin(ctrlConnectorOrigin, nearestConn.CoordinateSystem.Origin))
+                            {
+                                // Same connector alt-click → cycle to next connector (like Ctrl behavior)
+                                altAnchor = nearestConn.CoordinateSystem.Origin;
+                            }
+                            else if (ctrlConnectorOrigin != null)
+                            {
+                                // Different connector — move there
+                                altAnchor = nearestConn.CoordinateSystem.Origin;
+                                ctrlConnectorOrigin = altAnchor;
+                            }
+                            else
+                            {
+                                // First alt-click — use computed anchor (same position as normal click)
+                                altAnchor = originalAnchor;
+                                ctrlConnectorOrigin = nearestConn.CoordinateSystem.Origin;
+                            }
+
+                            connector = nearestConn;
+                            var thirdPlane = PlaneSelector.GetThirdPlane(connector, altAnchor);
+                            currentPlane = thirdPlane;
+                            // Replace candidates with just the third plane for display
+                            candidates = new List<PlaneResult> { thirdPlane };
+                            planeIndex = 0;
+                            UpdatePreviewAndPlane(previewServer, uidoc, doc, view3D,
+                                currentPlane, ref previousSketchPlaneId);
+                            continue;
+                        }
 
                         // ── FD-03: Ctrl+click → snap plane to nearest connector ──
                         if (ctrlHeld)

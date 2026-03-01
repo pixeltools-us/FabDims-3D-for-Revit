@@ -121,6 +121,36 @@ namespace FabDims3D.Core
                 sb.AppendLine($"Misses  : {misses}");
                 sb.AppendLine($"Created : {created}");
                 sb.AppendLine($"Tracked : {SketchPlaneCache.GetTrackedIds().Count}");
+                sb.AppendLine();
+
+                // ── 7. Recent SketchPlane creation history ─────────────────────────
+                var creationLog = SketchPlaneCache.GetCreationLog(30);
+                sb.AppendLine("RECENT SKETCHPLANE CREATIONS");
+                sb.AppendLine("────────────────────────────");
+                if (creationLog.Count == 0)
+                {
+                    sb.AppendLine("(none this session)");
+                }
+                else
+                {
+                    sb.AppendLine($"{"#",-4} {"ElementId",-12} {"Time",-12} {"Normal",-28} {"Origin"}");
+                    sb.AppendLine(new string('─', 90));
+                    int idx = 1;
+                    foreach (var entry in creationLog)
+                    {
+                        string name = "(unknown)";
+                        try
+                        {
+                            var elem = doc.GetElement(entry.Id) as SketchPlane;
+                            if (elem != null) name = $"\"{elem.Name}\"";
+                        }
+                        catch { }
+
+                        sb.AppendLine($"{idx,-4} {entry.Id.Value,-12} {entry.Created:HH:mm:ss}   {entry.Normal,-28} {entry.Origin}");
+                        sb.AppendLine($"     Name: {name}");
+                        idx++;
+                    }
+                }
             }
             catch (Exception ex)
             {

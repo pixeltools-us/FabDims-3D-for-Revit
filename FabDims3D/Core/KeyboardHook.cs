@@ -23,6 +23,7 @@ namespace FabDims3D.Core
         private const int VK_SPACE = 0x20;
         private const int VK_ESCAPE = 0x1B;
         private const int VK_CONTROL = 0x11;
+        private const int VK_MENU = 0x12; // Alt key
         private const int WM_KEYDOWN_POST = 0x0100;
 
         private delegate IntPtr LowLevelKeyboardProc(int nCode, IntPtr wParam, IntPtr lParam);
@@ -121,6 +122,15 @@ namespace FabDims3D.Core
         {
             // High bit set = key is currently down
             return (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+        }
+
+        /// <summary>
+        /// Returns true if the Alt key is currently held down.
+        /// Alt+click activates the 3rd (atypical) reference plane direction.
+        /// </summary>
+        public static bool IsAltDown()
+        {
+            return (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
         }
 
         // ── Hook callback ────────────────────────────────────────────────────────

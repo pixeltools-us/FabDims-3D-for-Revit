@@ -13,6 +13,8 @@ namespace FabDims3D.Core
         ConnectorA,
         /// <summary>Normal = connector BasisY → plane spans BasisZ (pipe) + BasisX.</summary>
         ConnectorB,
+        /// <summary>Normal = connector BasisZ (pipe direction) → atypical plane for olets/branches.</summary>
+        ConnectorC,
         /// <summary>Inherited from an existing dimension's work plane.</summary>
         Dimension
     }
@@ -101,6 +103,20 @@ namespace FabDims3D.Core
             }
 
             return candidates;
+        }
+
+        /// <summary>
+        /// Computes the 3rd (atypical) plane from a connector's BasisZ.
+        /// This is the plane perpendicular to the pipe direction — useful for olets
+        /// and branch fittings where BasisX/BasisY planes don't capture the branch axis.
+        /// </summary>
+        /// <param name="connector">The selected connector.</param>
+        /// <param name="anchor">The anchor point for the plane.</param>
+        public static PlaneResult GetThirdPlane(Connector connector, XYZ anchor)
+        {
+            var normalC = connector.CoordinateSystem.BasisZ;
+            var planeC = Plane.CreateByNormalAndOrigin(normalC, anchor);
+            return new PlaneResult(planeC, PlaneMode.ConnectorC, "Plane C (atypical)");
         }
 
         /// <summary>

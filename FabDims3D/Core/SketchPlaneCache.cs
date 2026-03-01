@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Autodesk.Revit.DB;
 
 namespace FabDims3D.Core
@@ -92,6 +93,13 @@ namespace FabDims3D.Core
         /// </summary>
         private static readonly HashSet<ElementId> _createdIds = new HashSet<ElementId>();
 
+        /// <summary>
+        /// Ordered log of every SketchPlane creation for diagnostic display.
+        /// Stores (ElementId, timestamp, plane normal, plane origin).
+        /// </summary>
+        private static readonly List<(ElementId Id, DateTime Created, string Normal, string Origin)> _creationLog
+            = new List<(ElementId, DateTime, string, string)>();
+
         // Document discriminator: cache is invalidated when the active document changes.
         // Prevents cross-document ElementId contamination in multi-document sessions.
         private static string _cachedDocPath;
@@ -169,6 +177,9 @@ namespace FabDims3D.Core
             _cache[key] = newPlane.Id;
             _created++;
             _createdIds.Add(newPlane.Id);
+            _creationLog.Add((newPlane.Id, DateTime.Now,
+                $"({plane.Normal.X:F3}, {plane.Normal.Y:F3}, {plane.Normal.Z:F3})",
+                $"({plane.Origin.X:F3}, {plane.Origin.Y:F3}, {plane.Origin.Z:F3})"));
             return newPlane.Id;
         }
 
@@ -184,6 +195,7 @@ namespace FabDims3D.Core
             _misses = 0;
             _created = 0;
             _createdIds.Clear();
+            _creationLog.Clear();
         }
 
         /// <summary>
@@ -202,6 +214,15 @@ namespace FabDims3D.Core
         public static HashSet<ElementId> GetTrackedIds()
         {
             return new HashSet<ElementId>(_createdIds);
+        }
+
+        /// <summary>
+        /// Returns the most recent N entries from the creation log for diagnostic display.
+        /// </summary>
+        public static List<(ElementId Id, DateTime Created, string Normal, string Origin)> GetCreationLog(int maxEntries = 30)
+        {
+            int skip = Math.Max(0, _creationLog.Count - maxEntries);
+            return _creationLog.Skip(skip).ToList();
         }
 
         // ── Private helpers ───────────────────────────────────────────────────────
