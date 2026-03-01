@@ -61,3 +61,14 @@ GPL v3 for the GitHub repo. Paid App Store version will ship under a separate pr
 
 **Technical:** DC3D buffers implement IDisposable but FlushBuffer is a read — caller retains ownership. Cache + IsValid() check per frame is the correct pattern.
 **Story:** Three audits, five code fixes, one license decision. The boring work that separates a prototype from a release candidate.
+
+## 2026-03-01 — v1.0.0: Phase 0 MVP Release
+
+SketchPlane orphan cleanup. The `view3D.SketchPlane` setter creates internal SP copies — five new elements per session with only one cache create. Fix: before/after ElementId snapshot, then delete any new SPs that host zero dimensions. `GetDependentElements(new ElementClassFilter(typeof(Dimension)))` is the reliable test. Must snapshot to `List<ElementId>` before deletion — `FilteredElementCollector` throws `InvalidOperationException` if you delete during iteration.
+
+Single-button UX. Ctrl+click the ribbon button opens a settings menu (WPF window) with Connector Diagnostic, SketchPlane Audit, About, and Help. Normal click runs Dimension Mode. `GetAsyncKeyState(VK_CONTROL)` reads hardware state reliably even during Revit's modal contexts. Removed two extra ribbon buttons.
+
+Stripped all temp diagnostic code from App.cs, DimensionModeCommand.cs, and SketchPlaneCache.cs. Kept the BUG 3 timing guard (`MinCycleDurationMs = 400`) — that's a real fix for false re-activation during rapid double-escape.
+
+**Technical:** `SketchPlane.Name` is not settable via API — always returns "&lt;not associated&gt;" for API-created planes. Naming strategy abandoned. Orphan cleanup via dependency analysis is the correct approach.
+**Story:** The cleanup session that turns a prototype into a tool you'd hand someone without caveats.

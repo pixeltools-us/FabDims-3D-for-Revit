@@ -39,6 +39,41 @@ namespace FabDims3D.Commands
     {
         public override void Execute()
         {
+            // Ctrl+click → open settings/tools menu instead of Dimension Mode
+            if (KeyboardHook.IsCtrlDown())
+            {
+                var menu = new UI.ToolMenuWindow(UiApplication);
+                menu.ShowAsOwnedDialog(UiApplication.MainWindowHandle);
+
+                switch (menu.SelectedAction)
+                {
+                    case UI.ToolMenuAction.ConnectorDiagnostic:
+                        ConnectorCSPrototype.RunDiagnostic(UiApplication);
+                        break;
+
+                    case UI.ToolMenuAction.SketchPlaneAudit:
+                        var auditResult = Core.SketchPlaneAudit.Run(Document, Document.ActiveView);
+                        TaskDialog.Show("FabDims 3D — SketchPlane Audit", auditResult);
+                        break;
+
+                    case UI.ToolMenuAction.About:
+                        var aboutDialog = new UI.AboutDialog(UiApplication);
+                        aboutDialog.ShowAsOwnedDialog(UiApplication.MainWindowHandle);
+                        break;
+
+                    case UI.ToolMenuAction.Help:
+                        try
+                        {
+                            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
+                                "https://github.com/pixeltools-us/FabDims-3D-for-Revit")
+                                { UseShellExecute = true });
+                        }
+                        catch { }
+                        break;
+                }
+                return;
+            }
+
             ExecuteFromEvent(UiApplication);
         }
 
@@ -102,6 +137,7 @@ namespace FabDims3D.Commands
                 // placed on.
                 {
                     var preSelIds = uidoc.Selection.GetElementIds();
+
                     if (preSelIds.Count == 1)
                     {
                         var preSelElem = doc.GetElement(preSelIds.First());
@@ -139,6 +175,10 @@ namespace FabDims3D.Commands
 
                 var previewServer = App.PreviewServer;
 
+                // Snapshot existing SketchPlanes before tool runs — used by orphan cleanup
+                var spBefore = new HashSet<ElementId>(
+                    new FilteredElementCollector(doc).OfClass(typeof(SketchPlane)).ToElementIds());
+
                 try
                 {
                     RunSelectionLoop(doc, uidoc, uiapp, view3D, previewServer);
@@ -152,6 +192,7 @@ namespace FabDims3D.Commands
                     }
 
                     RestoreViewLock(doc, view3D, wasLocked, savedOrientation);
+                    CleanupOrphanSketchPlanes(doc, view3D, spBefore);
                 }
             }
             catch (Autodesk.Revit.Exceptions.OperationCanceledException)
@@ -642,6 +683,81 @@ namespace FabDims3D.Commands
             var cmdId = RevitCommandId.LookupPostableCommandId(PostableCommand.AlignedDimension);
             if (uiapp.CanPostCommand(cmdId))
                 uiapp.PostCommand(cmdId);
+        }
+
+        /// <summary>
+        /// Deletes SketchPlane elements created during the tool session that are not hosting
+        /// any dimensions. The view3D.SketchPlane setter creates internal SP copies, and
+        /// SketchPlane.Create() also adds elements — both accumulate orphans that bloat the model.
+        ///
+        /// Strategy: compare the current SP set against the pre-tool snapshot. Any new SPs that
+        /// host zero Dimension dependents (and are not the view's active SP) are deleted.
+        /// Must snapshot to List before deletion — FilteredElementCollector throws
+        /// InvalidOperationException if elements are deleted during iteration.
+        /// </summary>
+        private static void CleanupOrphanSketchPlanes(Document doc, View3D view3D,
+            HashSet<ElementId> snapshotBefore)
+        {
+            try
+            {
+                // Snapshot current SPs to a concrete list (required for deletion during iteration)
+                var currentIds = new FilteredElementCollector(doc)
+                    .OfClass(typeof(SketchPlane))
+                    .ToElementIds()
+                    .ToList();
+
+                // Find IDs that didn't exist before the tool ran
+                var newIds = new List<ElementId>();
+                foreach (var id in currentIds)
+                {
+                    if (!snapshotBefore.Contains(id))
+                        newIds.Add(id);
+                }
+
+                if (newIds.Count == 0) return;
+
+                // Don't delete the view's current active SketchPlane
+                ElementId activeSpId = ElementId.InvalidElementId;
+                try { activeSpId = view3D.SketchPlane?.Id ?? ElementId.InvalidElementId; }
+                catch { }
+
+                // Find orphans: new SPs hosting zero dimensions
+                var dimFilter = new ElementClassFilter(typeof(Dimension));
+                var toDelete = new List<ElementId>();
+
+                foreach (var id in newIds)
+                {
+                    if (id == activeSpId) continue;
+
+                    var sp = doc.GetElement(id) as SketchPlane;
+                    if (sp == null) continue;
+
+                    try
+                    {
+                        var dependents = sp.GetDependentElements(dimFilter);
+                        if (dependents == null || dependents.Count == 0)
+                            toDelete.Add(id);
+                    }
+                    catch { }
+                }
+
+                if (toDelete.Count == 0) return;
+
+                using (var txn = new Transaction(doc, "FabDims: Clean up work planes"))
+                {
+                    txn.Start();
+                    foreach (var id in toDelete)
+                    {
+                        try { doc.Delete(id); }
+                        catch (Autodesk.Revit.Exceptions.ArgumentException) { }
+                    }
+                    txn.Commit();
+                }
+            }
+            catch
+            {
+                // Cleanup must never crash the command
+            }
         }
 
         /// <summary>

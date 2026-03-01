@@ -86,6 +86,12 @@ namespace FabDims3D.Core
         private static int _misses;
         private static int _created;
 
+        /// <summary>
+        /// Tracks ElementIds of SketchPlanes created by this cache. Used by orphan cleanup
+        /// at tool exit to identify API-created planes that can be safely deleted.
+        /// </summary>
+        private static readonly HashSet<ElementId> _createdIds = new HashSet<ElementId>();
+
         // Document discriminator: cache is invalidated when the active document changes.
         // Prevents cross-document ElementId contamination in multi-document sessions.
         private static string _cachedDocPath;
@@ -162,6 +168,7 @@ namespace FabDims3D.Core
             var newPlane = SketchPlane.Create(doc, plane);
             _cache[key] = newPlane.Id;
             _created++;
+            _createdIds.Add(newPlane.Id);
             return newPlane.Id;
         }
 
@@ -176,6 +183,7 @@ namespace FabDims3D.Core
             _hits = 0;
             _misses = 0;
             _created = 0;
+            _createdIds.Clear();
         }
 
         /// <summary>
@@ -185,6 +193,15 @@ namespace FabDims3D.Core
         public static (int hits, int misses, int created) GetStats()
         {
             return (_hits, _misses, _created);
+        }
+
+        /// <summary>
+        /// Returns a defensive copy of all ElementIds created by this cache.
+        /// Used by orphan cleanup to identify API-created SketchPlanes.
+        /// </summary>
+        public static HashSet<ElementId> GetTrackedIds()
+        {
+            return new HashSet<ElementId>(_createdIds);
         }
 
         // ── Private helpers ───────────────────────────────────────────────────────
@@ -215,11 +232,14 @@ namespace FabDims3D.Core
                 nz = -nz;
             }
 
-            // Signed distance: dot(normal, origin). Flip sign consistently with normal.
-            double rawDistance = n.X * plane.Origin.X
-                               + n.Y * plane.Origin.Y
-                               + n.Z * plane.Origin.Z;
-            double distance = Math.Round(sign < 0 ? -rawDistance : rawDistance, 6);
+            // Signed distance: dot(canonicalized_normal, origin).
+            // Uses the rounded, canonicalized normal (not the raw one) so that
+            // planes with nearly-equal normals that round to the same key also
+            // produce the same distance. Without this, floating-point noise in the
+            // raw normal could cause near-miss distance values on geometrically
+            // identical planes.
+            double distance = Math.Round(
+                nx * plane.Origin.X + ny * plane.Origin.Y + nz * plane.Origin.Z, 6);
 
             return new PlaneKey(nx, ny, nz, distance);
         }

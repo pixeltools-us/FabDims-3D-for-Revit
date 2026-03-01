@@ -40,10 +40,23 @@ namespace FabDims3D.Commands
     {
         public override void Execute()
         {
+            RunDiagnostic(UiApplication);
+        }
+
+        /// <summary>
+        /// Runs the connector diagnostic workflow. Can be invoked from the ribbon button
+        /// (via Execute) or from the settings menu (ToolMenuWindow).
+        /// </summary>
+        public static void RunDiagnostic(UIApplication uiApp)
+        {
+            var uidoc = uiApp.ActiveUIDocument;
+            if (uidoc == null) return;
+            var doc = uidoc.Document;
+
             IList<Reference> picked;
             try
             {
-                picked = UiDocument.Selection.PickObjects(
+                picked = uidoc.Selection.PickObjects(
                     ObjectType.Element,
                     new FabPartOrDimFilter(),
                     "Window-select FabricationParts or click Dimensions — press Finish when done");
@@ -64,7 +77,7 @@ namespace FabDims3D.Commands
                 int dimIndex = 1;
                 foreach (var reference in picked)
                 {
-                    var elem = Document.GetElement(reference);
+                    var elem = doc.GetElement(reference);
                     if (elem is FabricationPart fabPart)
                     {
                         sb.AppendLine($"━━━ PART {partIndex++} ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━");
@@ -77,14 +90,14 @@ namespace FabDims3D.Commands
                     }
                 }
 
-                AppendSketchPlaneAudit(sb);
+                AppendSketchPlaneAudit(sb, doc);
 
                 DiagnosticOutputWindow.Show($"Connector CS Prototype — {picked.Count} elements", sb.ToString());
             }
             catch (Exception ex)
             {
                 if (ErrorLogger.IsInitialized)
-                    ErrorLogger.Instance.Log(ex, "ConnectorCSPrototype.Execute");
+                    ErrorLogger.Instance.Log(ex, "ConnectorCSPrototype.RunDiagnostic");
                 TaskDialog.Show("FabDims 3D — Diagnostic Error",
                     $"An error occurred during diagnostic:\n\n{ex.GetType().Name}: {ex.Message}");
             }
@@ -92,7 +105,7 @@ namespace FabDims3D.Commands
 
         // ── Dimension data dump ───────────────────────────────────────────────────
 
-        private void AppendDimensionData(StringBuilder sb, Dimension dimension)
+        private static void AppendDimensionData(StringBuilder sb, Dimension dimension)
         {
             try
             {
@@ -194,7 +207,7 @@ namespace FabDims3D.Commands
 
         // ── SketchPlane & ReferencePlane audit ─────────────────────────────────
 
-        private void AppendSketchPlaneAudit(StringBuilder sb)
+        private static void AppendSketchPlaneAudit(StringBuilder sb, Document doc)
         {
             try
             {
@@ -208,7 +221,7 @@ namespace FabDims3D.Commands
                 List<SketchPlane> allSketchPlanes;
                 try
                 {
-                    allSketchPlanes = new FilteredElementCollector(Document)
+                    allSketchPlanes = new FilteredElementCollector(doc)
                         .OfClass(typeof(SketchPlane))
                         .Cast<SketchPlane>()
                         .ToList();
@@ -223,7 +236,7 @@ namespace FabDims3D.Commands
                 int refPlaneCount = 0;
                 try
                 {
-                    refPlaneCount = new FilteredElementCollector(Document)
+                    refPlaneCount = new FilteredElementCollector(doc)
                         .OfClass(typeof(ReferencePlane))
                         .GetElementCount();
                 }
@@ -237,7 +250,7 @@ namespace FabDims3D.Commands
                 int docDimCount = 0;
                 try
                 {
-                    viewDimCount = new FilteredElementCollector(Document, Document.ActiveView.Id)
+                    viewDimCount = new FilteredElementCollector(doc, doc.ActiveView.Id)
                         .OfClass(typeof(Dimension))
                         .GetElementCount();
                 }
@@ -247,7 +260,7 @@ namespace FabDims3D.Commands
                 }
                 try
                 {
-                    docDimCount = new FilteredElementCollector(Document)
+                    docDimCount = new FilteredElementCollector(doc)
                         .OfClass(typeof(Dimension))
                         .GetElementCount();
                 }
@@ -255,7 +268,7 @@ namespace FabDims3D.Commands
 
                 // ── 4. Active view's current SketchPlane ─────────────────────────
                 string activeViewSPInfo = "none";
-                var activeView = Document.ActiveView;
+                var activeView = doc.ActiveView;
                 try
                 {
                     var activeViewSP = activeView.SketchPlane;
@@ -388,7 +401,7 @@ namespace FabDims3D.Commands
         /// Two planes are "same" if normals are parallel (dot ≈ ±1) and the vector
         /// between origins is perpendicular to the normal (distance ≈ 0).
         /// </summary>
-        private void AppendDuplicatePlaneAnalysis(StringBuilder sb, List<SketchPlane> sketchPlanes)
+        private static void AppendDuplicatePlaneAnalysis(StringBuilder sb, List<SketchPlane> sketchPlanes)
         {
             const double NormalTolerance = 0.001;  // ~0.06° angular tolerance
             const double DistanceTolerance = 0.001; // ft (~0.012")
@@ -479,7 +492,7 @@ namespace FabDims3D.Commands
 
         // ── FabricationPart data dump ─────────────────────────────────────────────
 
-        private void AppendPartData(StringBuilder sb, FabricationPart fabPart)
+        private static void AppendPartData(StringBuilder sb, FabricationPart fabPart)
         {
             sb.AppendLine($"ElementId : {fabPart.Id.Value}");
             sb.AppendLine($"Name      : {fabPart.Name}");
@@ -571,7 +584,7 @@ namespace FabDims3D.Commands
             sb.AppendLine();
         }
 
-        private void AppendIntersectionResult(StringBuilder sb, AxisIntersection.Result result)
+        private static void AppendIntersectionResult(StringBuilder sb, AxisIntersection.Result result)
         {
             if (result.HasZeroDirection)
             {
@@ -594,7 +607,7 @@ namespace FabDims3D.Commands
             sb.AppendLine();
         }
 
-        private void AppendTeeAnalysis(StringBuilder sb, List<(Vec3 origin, Vec3 basisZ)> vecs)
+        private static void AppendTeeAnalysis(StringBuilder sb, List<(Vec3 origin, Vec3 basisZ)> vecs)
         {
             // Find run pair: most antiparallel BasisZ vectors (dot product closest to -1)
             var pairs = new (int i, int j, double dot)[]

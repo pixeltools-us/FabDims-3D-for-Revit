@@ -1,6 +1,4 @@
 using System;
-using System.Collections.Generic;
-using System.Linq;
 using System.Reflection;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.DB.Events;
@@ -40,6 +38,13 @@ namespace FabDims3D
         /// Issue #5 fix: prevents 100% CPU by only polling aggressively for a short burst.
         /// </summary>
         private const int FastPollCycleLimit = 14;
+        /// <summary>
+        /// Minimum elapsed time (ms) after PrepareForDimensionCycle before a re-activation
+        /// is allowed. Prevents false re-activation from rapid double-escape where the
+        /// AlignedDimension command is cancelled immediately.
+        /// </summary>
+        private const int MinCycleDurationMs = 400;
+        private static DateTime _cycleStartTime;
 
         public override void OnStartup()
         {
@@ -72,8 +77,8 @@ namespace FabDims3D
                 }
                 catch { /* icon load failure must not block startup */ }
                 dimBtn
-                    .SetToolTip("Set work plane from fabrication connector and activate Aligned Dimension")
-                    .SetLongDescription("Automatically sets the active work plane aligned to the nearest fabrication part connector, then activates Revit's native Aligned Dimension command. Repeats until cancelled.");
+                    .SetToolTip("Set work plane from fabrication connector and activate Aligned Dimension (Ctrl+click for settings)")
+                    .SetLongDescription("Automatically sets the active work plane aligned to the nearest fabrication part connector, then activates Revit's native Aligned Dimension command. Repeats until cancelled.\n\nCtrl+click opens the settings and tools menu.");
                 try
                 {
                     dimBtn.SetContextualHelp(new ContextualHelp(
@@ -82,13 +87,6 @@ namespace FabDims3D
                 }
                 catch { /* ContextualHelp failure non-critical */ }
             }
-
-            panel.AddPushButton<Commands.ConnectorCSPrototype>("Connector\nDiagnostic")
-                ?.SetToolTip("Dump connector coordinate system data for selected FabricationParts")
-                .SetLongDescription("Outputs BasisZ, origin, axis-intersection results, fitting type, and slope for each selected FabricationPart. Useful for validating connector CS alignment.");
-
-            panel.AddPushButton<Commands.AboutCommand>("About")
-                ?.SetToolTip("About FabDims 3D — version, diagnostics, and support info");
 
             // ── DC3D server: register in ApplicationInitialized (not here — service may not be ready) ──
             PreviewServer = new PlanePreviewServer();
@@ -153,6 +151,8 @@ namespace FabDims3D
             _idleCyclesWithNoDimension = 0;
             _dimensionPlacedThisCycle = false;
             _anyDimensionPlaced = false;
+            _reactivateInProgress = false; // Reset in case stuck from a previous failed Raise()
+            _cycleStartTime = DateTime.UtcNow;
 
             uiapp.Idling += OnIdling;
             uiapp.Application.DocumentChanged += OnDocumentChanged;
@@ -178,15 +178,28 @@ namespace FabDims3D
 
                 if (_dimensionPlacedThisCycle)
                 {
-                    // Dimension was placed — re-activate the command
-                    _dimensionPlacedThisCycle = false;
-                    _idleCyclesWithNoDimension = 0;
-                    _anyDimensionPlaced = true;
+                    // Guard: if the cycle was very short (< MinCycleDurationMs), the
+                    // DocumentChanged event is likely from Revit's internal processing
+                    // during a rapid double-escape, not from a user-placed dimension.
+                    // Reset the flag and let the idle counter handle deactivation.
+                    double elapsedMs = (DateTime.UtcNow - _cycleStartTime).TotalMilliseconds;
+                    if (elapsedMs < MinCycleDurationMs)
+                    {
+                        _dimensionPlacedThisCycle = false;
+                        // Fall through to idle counter
+                    }
+                    else
+                    {
+                        // Dimension was placed — re-activate the command
+                        _dimensionPlacedThisCycle = false;
+                        _idleCyclesWithNoDimension = 0;
+                        _anyDimensionPlaced = true;
 
-                    DeactivateCycle();
-                    _reactivateInProgress = true;
-                    _reactivateEvent?.Raise();
-                    return;
+                        DeactivateCycle();
+                        _reactivateInProgress = true;
+                        _reactivateEvent?.Raise();
+                        return;
+                    }
                 }
 
                 if (!_reactivateInProgress)
