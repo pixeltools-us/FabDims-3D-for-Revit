@@ -1,12 +1,15 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.DB.Events;
 using Autodesk.Revit.UI;
 using Autodesk.Revit.UI.Events;
 using FabDims3D.Core;
+using Pixeltools.Shared.Diagnostics;
 using Pixeltools.Shared.Revit;
+using Pixeltools.Shared.Settings;
 
 namespace FabDims3D
 {
@@ -22,6 +25,7 @@ namespace FabDims3D
 
         private static ExternalEvent _reactivateEvent;
         private static UIApplication _cachedUiApp;
+        private static SettingsManager _settingsManager;
 
         // ── Dimension cycle state ────────────────────────────────────────────────
         private static bool _dimensionCycleActive;
@@ -38,6 +42,21 @@ namespace FabDims3D
 
         public override void OnStartup()
         {
+            // ── ErrorLogger (must be first — other components may log) ────────
+            try
+            {
+                var version = Assembly.GetExecutingAssembly().GetName().Version;
+                ErrorLogger.Initialize("FabDims3D", $"{version.Major}.{version.Minor}.{version.Build}");
+            }
+            catch { /* ErrorLogger failure must not block startup */ }
+
+            // ── Settings ─────────────────────────────────────────────────────
+            try
+            {
+                _settingsManager = new SettingsManager("FabDims3D");
+            }
+            catch { /* Settings failure must not block startup */ }
+
             // ── Ribbon ───────────────────────────────────────────────────────
             RibbonPanel panel = Application.CreatePanel("FabDims 3D");
 
@@ -54,11 +73,21 @@ namespace FabDims3D
                 dimBtn
                     .SetToolTip("Set work plane from fabrication connector and activate Aligned Dimension")
                     .SetLongDescription("Automatically sets the active work plane aligned to the nearest fabrication part connector, then activates Revit's native Aligned Dimension command. Repeats until cancelled.");
+                try
+                {
+                    dimBtn.SetContextualHelp(new ContextualHelp(
+                        ContextualHelpType.Url,
+                        "https://github.com/pixeltools-us/FabDims-3D-for-Revit"));
+                }
+                catch { /* ContextualHelp failure non-critical */ }
             }
 
             panel.AddPushButton<Commands.ConnectorCSPrototype>("Connector\nDiagnostic")
                 ?.SetToolTip("Dump connector coordinate system data for selected FabricationParts")
                 .SetLongDescription("Outputs BasisZ, origin, axis-intersection results, fitting type, and slope for each selected FabricationPart. Useful for validating connector CS alignment.");
+
+            panel.AddPushButton<Commands.AboutCommand>("About")
+                ?.SetToolTip("About FabDims 3D — version, diagnostics, and support info");
 
             // ── DC3D server: register in ApplicationInitialized (not here — service may not be ready) ──
             PreviewServer = new PlanePreviewServer();
@@ -66,15 +95,16 @@ namespace FabDims3D
 
             // ── ExternalEvent for command re-activation ──────────────────────
             _reactivateEvent = ExternalEvent.Create(new ReactivateHandler());
+
+            // ── Keyboard hook for spacebar-accept and Ctrl+click (FD-02/FD-03) ──
+            try { KeyboardHook.Install(); }
+            catch { /* Hook install failure must not block startup */ }
         }
 
         public override void OnShutdown()
         {
-            try
-            {
-                PreviewServer?.Unregister();
-            }
-            catch { }
+            try { KeyboardHook.Uninstall(); } catch { }
+            try { PreviewServer?.Unregister(); } catch { }
         }
 
         // ── ApplicationInitialized: register DC3D server ─────────────────────────
@@ -114,33 +144,43 @@ namespace FabDims3D
         {
             if (!_dimensionCycleActive) return;
 
-            // Issue #5 fix: only poll aggressively for the first few cycles after
-            // a dimension is placed (to catch re-activation quickly). After that,
-            // let Revit use its default idle frequency to avoid 100% CPU.
-            if (_idleCyclesWithNoDimension < FastPollCycleLimit)
-                e.SetRaiseWithoutDelay();
-
-            if (_dimensionPlacedThisCycle)
+            try
             {
-                // Dimension was placed — re-activate the command
-                _dimensionPlacedThisCycle = false;
-                _idleCyclesWithNoDimension = 0;
-                _anyDimensionPlaced = true;
+                // Issue #5 fix: only poll aggressively for the first few cycles after
+                // a dimension is placed (to catch re-activation quickly). After that,
+                // let Revit use its default idle frequency to avoid 100% CPU.
+                if (_idleCyclesWithNoDimension < FastPollCycleLimit)
+                    e.SetRaiseWithoutDelay();
 
-                DeactivateCycle();
-                _reactivateInProgress = true;
-                _reactivateEvent?.Raise();
-                return;
+                if (_dimensionPlacedThisCycle)
+                {
+                    // Dimension was placed — re-activate the command
+                    _dimensionPlacedThisCycle = false;
+                    _idleCyclesWithNoDimension = 0;
+                    _anyDimensionPlaced = true;
+
+                    DeactivateCycle();
+                    _reactivateInProgress = true;
+                    _reactivateEvent?.Raise();
+                    return;
+                }
+
+                if (!_reactivateInProgress)
+                    _idleCyclesWithNoDimension++;
+
+                if (_idleCyclesWithNoDimension >= EscapeIdleThreshold)
+                {
+                    // User likely pressed Escape to exit the native dimension command
+                    DeactivateCycle();
+                    // Do NOT raise reactivate event — user wants to fully exit
+                }
             }
-
-            if (!_reactivateInProgress)
-                _idleCyclesWithNoDimension++;
-
-            if (_idleCyclesWithNoDimension >= EscapeIdleThreshold)
+            catch (Exception ex)
             {
-                // User likely pressed Escape to exit the native dimension command
+                // Idling handler must never crash Revit
+                if (ErrorLogger.IsInitialized)
+                    ErrorLogger.Instance.Log(ex, "App.OnIdling");
                 DeactivateCycle();
-                // Do NOT raise reactivate event — user wants to fully exit
             }
         }
 
@@ -152,19 +192,28 @@ namespace FabDims3D
         {
             if (!_dimensionCycleActive) return;
 
-            var addedIds = e.GetAddedElementIds();
-            if (addedIds == null || addedIds.Count == 0) return;
-
-            var doc = e.GetDocument();
-            foreach (var id in addedIds)
+            try
             {
-                var elem = doc.GetElement(id);
-                if (elem is Dimension)
+                var addedIds = e.GetAddedElementIds();
+                if (addedIds == null || addedIds.Count == 0) return;
+
+                var doc = e.GetDocument();
+                foreach (var id in addedIds)
                 {
-                    _dimensionPlacedThisCycle = true;
-                    _idleCyclesWithNoDimension = 0;
-                    return;
+                    var elem = doc.GetElement(id);
+                    if (elem is Dimension)
+                    {
+                        _dimensionPlacedThisCycle = true;
+                        _idleCyclesWithNoDimension = 0;
+                        return;
+                    }
                 }
+            }
+            catch (Exception ex)
+            {
+                // DocumentChanged handler must never crash Revit
+                if (ErrorLogger.IsInitialized)
+                    ErrorLogger.Instance.Log(ex, "App.OnDocumentChanged");
             }
         }
 
@@ -197,9 +246,11 @@ namespace FabDims3D
                     // Revit versions. ExternalEvent context is safe for full API calls.
                     Commands.DimensionModeCommand.ExecuteFromEvent(app);
                 }
-                catch
+                catch (Exception ex)
                 {
                     // Re-activation failure is non-critical — user can click the button again
+                    if (ErrorLogger.IsInitialized)
+                        ErrorLogger.Instance.Log(ex, "ReactivateHandler.Execute");
                 }
             }
         }

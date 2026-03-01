@@ -6,6 +6,7 @@ using Autodesk.Revit.DB.Fabrication;
 using Autodesk.Revit.UI;
 using Autodesk.Revit.UI.Selection;
 using FabDims3D.Core;
+using Pixeltools.Shared.Diagnostics;
 using Pixeltools.Shared.Revit;
 
 namespace FabDims3D.Commands
@@ -120,6 +121,8 @@ namespace FabDims3D.Commands
             }
             catch (Exception ex)
             {
+                if (ErrorLogger.IsInitialized)
+                    ErrorLogger.Instance.Log(ex, "DimensionModeCommand.ExecuteFromEvent");
                 TaskDialog.Show("FabDims 3D — Error",
                     $"An unexpected error occurred:\n\n{ex.GetType().Name}: {ex.Message}");
             }
@@ -212,78 +215,167 @@ namespace FabDims3D.Commands
                 // Track the current element for same-element detection
                 ElementId currentElementId = outerPick.ElementId;
 
+                // FD-03: Ctrl+click state — tracks when user has moved the plane
+                // origin to a specific connector via Ctrl+click
+                XYZ originalAnchor = anchor;
+                XYZ ctrlConnectorOrigin = null; // null = at original computed anchor
+
                 // ── INNER LOOP: cycle / move / inherit / accept ───────────────
+                // FD-02: Enable keyboard hook so spacebar triggers accept
+                KeyboardHook.IsListening = true;
+                KeyboardHook.SpacebarAccepted = false;
                 bool accepted = false;
-                while (!accepted)
+                try
                 {
-                    Reference innerPick;
-                    try
+                    while (!accepted)
                     {
-                        string label = candidates[planeIndex].Label;
-                        innerPick = uidoc.Selection.PickObject(
-                            ObjectType.Element, filter,
-                            $"Plane: {label} — Click same part to cycle, different part to move, Escape to accept");
-                    }
-                    catch (Autodesk.Revit.Exceptions.OperationCanceledException)
-                    {
-                        // Escape from inner loop → accept current plane
-                        accepted = true;
-                        break;
-                    }
-
-                    if (innerPick == null) { accepted = true; break; }
-                    var innerElement = doc.GetElement(innerPick.ElementId);
-
-                    // ── Dimension picked → inherit + accept ───────────────────
-                    if (innerElement is Dimension)
-                    {
-                        var inheritedPlane = TryGetViewSketchPlane(view3D);
-                        if (inheritedPlane != null)
+                        Reference innerPick;
+                        try
                         {
-                            if (previewServer != null)
+                            string label = candidates[planeIndex].Label;
+                            innerPick = uidoc.Selection.PickObject(
+                                ObjectType.Element, filter,
+                                $"Plane: {label} — Click to cycle, Ctrl+click connector, Space/Esc to accept");
+                        }
+                        catch (Autodesk.Revit.Exceptions.OperationCanceledException)
+                        {
+                            // FD-02: Escape or Spacebar → accept current plane
+                            // (both are valid accept gestures in the inner loop)
+                            KeyboardHook.SpacebarAccepted = false;
+                            accepted = true;
+                            break;
+                        }
+
+                        if (innerPick == null) { accepted = true; break; }
+                        var innerElement = doc.GetElement(innerPick.ElementId);
+
+                        // FD-03: Check Ctrl state immediately after pick returns
+                        bool ctrlHeld = KeyboardHook.IsCtrlDown();
+
+                        // ── Dimension picked → inherit + accept ───────────────
+                        if (innerElement is Dimension)
+                        {
+                            var inheritedPlane = TryGetViewSketchPlane(view3D);
+                            if (inheritedPlane != null)
                             {
-                                previewServer.SetPlane(inheritedPlane, PlaneMode.Dimension);
-                                uidoc.UpdateAllOpenViews();
+                                if (previewServer != null)
+                                {
+                                    previewServer.SetPlane(inheritedPlane, PlaneMode.Dimension);
+                                    uidoc.UpdateAllOpenViews();
+                                }
+
+                                SetWorkPlaneTracked(doc, view3D, inheritedPlane, ref previousSketchPlaneId);
+                            }
+                            accepted = true;
+                            break;
+                        }
+
+                        if (!(innerElement is FabricationPart innerFabPart))
+                            continue;
+
+                        bool isSameElement = innerPick.ElementId == currentElementId;
+
+                        // ── FD-03: Ctrl+click → snap plane to nearest connector ──
+                        if (ctrlHeld)
+                        {
+                            List<Connector> targetConnectors;
+                            if (isSameElement)
+                            {
+                                targetConnectors = connectors;
+                            }
+                            else
+                            {
+                                targetConnectors = FittingTypeResolver.GetPhysicalConnectors(innerFabPart);
+                                if (targetConnectors.Count == 0)
+                                {
+                                    TaskDialog.Show("FabDims 3D", "No physical connectors found on this part.");
+                                    continue;
+                                }
+                                // Update element tracking for the new FabPart
+                                connectors = targetConnectors;
+                                classification = FittingTypeResolver.Classify(innerFabPart);
+                                originalAnchor = AnchorComputer.Compute(classification, targetConnectors).Point;
+                                currentElementId = innerPick.ElementId;
                             }
 
-                            SetWorkPlaneTracked(doc, view3D, inheritedPlane, ref previousSketchPlaneId);
-                        }
-                        accepted = true;
-                        break;
-                    }
+                            var nearestConn = FindNearestConnector(targetConnectors, innerPick);
+                            XYZ nearestOrigin = nearestConn.CoordinateSystem.Origin;
 
-                    // ── Same FabPart → rotate (cycle planes) ──────────────────
-                    if (innerPick.ElementId == currentElementId)
-                    {
-                        if (candidates.Count > 1)
-                        {
-                            planeIndex = PlaneSelector.CycleIndex(planeIndex, candidates.Count);
-                            currentPlane = candidates[planeIndex];
-
-                            if (previewServer != null)
+                            if (ctrlConnectorOrigin != null &&
+                                IsSameConnectorOrigin(ctrlConnectorOrigin, nearestOrigin))
                             {
-                                previewServer.SetPlane(currentPlane.Plane, currentPlane.Mode);
-                                uidoc.UpdateAllOpenViews();
+                                // Same connector Ctrl+click → cycle orientation at this connector
+                                if (candidates.Count > 1)
+                                {
+                                    planeIndex = PlaneSelector.CycleIndex(planeIndex, candidates.Count);
+                                    currentPlane = candidates[planeIndex];
+                                    UpdatePreviewAndPlane(previewServer, uidoc, doc, view3D,
+                                        currentPlane, ref previousSketchPlaneId);
+                                }
                             }
+                            else
+                            {
+                                // New connector → compute planes at connector origin
+                                connector = nearestConn;
+                                ctrlConnectorOrigin = nearestOrigin;
+                                viewDirection = view3D.ViewDirection;
 
-                            SetWorkPlaneTracked(doc, view3D, currentPlane.Plane, ref previousSketchPlaneId);
+                                candidates = PlaneSelector.GetCandidates(connector, nearestOrigin, viewDirection);
+                                if (candidates.Count == 0)
+                                {
+                                    TaskDialog.Show("FabDims 3D", "No valid work planes at this connector.");
+                                    continue;
+                                }
+
+                                planeIndex = 0;
+                                currentPlane = candidates[planeIndex];
+                                UpdatePreviewAndPlane(previewServer, uidoc, doc, view3D,
+                                    currentPlane, ref previousSketchPlaneId);
+                            }
+                            continue;
                         }
-                        // If only 1 candidate, clicking same part is a no-op — stay in inner loop
-                        continue;
-                    }
 
-                    // ── Different FabPart → move to new fitting ───────────────
-                    if (innerElement is FabricationPart newFabPart)
-                    {
-                        var newConnectors = FittingTypeResolver.GetPhysicalConnectors(newFabPart);
+                        // ── Same FabPart, normal click ────────────────────────
+                        if (isSameElement)
+                        {
+                            if (ctrlConnectorOrigin != null)
+                            {
+                                // FD-03: Normal click after Ctrl+click → reset to original anchor
+                                ctrlConnectorOrigin = null;
+                                connector = FindNearestConnector(connectors, innerPick);
+                                viewDirection = view3D.ViewDirection;
+
+                                candidates = PlaneSelector.GetCandidates(connector, originalAnchor, viewDirection);
+                                if (candidates.Count == 0) continue;
+
+                                planeIndex = 0;
+                                currentPlane = candidates[planeIndex];
+                                UpdatePreviewAndPlane(previewServer, uidoc, doc, view3D,
+                                    currentPlane, ref previousSketchPlaneId);
+                            }
+                            else if (candidates.Count > 1)
+                            {
+                                // Normal cycle
+                                planeIndex = PlaneSelector.CycleIndex(planeIndex, candidates.Count);
+                                currentPlane = candidates[planeIndex];
+                                UpdatePreviewAndPlane(previewServer, uidoc, doc, view3D,
+                                    currentPlane, ref previousSketchPlaneId);
+                            }
+                            // If only 1 candidate, clicking same part is a no-op
+                            continue;
+                        }
+
+                        // ── Different FabPart, normal click → move to new fitting ─
+                        var newConnectors = FittingTypeResolver.GetPhysicalConnectors(innerFabPart);
                         if (newConnectors.Count == 0)
                         {
                             TaskDialog.Show("FabDims 3D", "No physical connectors found on this part.");
                             continue;
                         }
 
+                        connectors = newConnectors;
                         connector = FindNearestConnector(newConnectors, innerPick);
-                        classification = FittingTypeResolver.Classify(newFabPart);
+                        classification = FittingTypeResolver.Classify(innerFabPart);
                         anchor = AnchorComputer.Compute(classification, newConnectors).Point;
                         viewDirection = view3D.ViewDirection;
 
@@ -297,22 +389,55 @@ namespace FabDims3D.Commands
                         planeIndex = 0;
                         currentPlane = candidates[planeIndex];
                         currentElementId = innerPick.ElementId;
+                        originalAnchor = anchor;
+                        ctrlConnectorOrigin = null; // Reset Ctrl state on element change
 
-                        if (previewServer != null)
-                        {
-                            previewServer.SetPlane(currentPlane.Plane, currentPlane.Mode);
-                            uidoc.UpdateAllOpenViews();
-                        }
-
-                        SetWorkPlaneTracked(doc, view3D, currentPlane.Plane, ref previousSketchPlaneId);
+                        UpdatePreviewAndPlane(previewServer, uidoc, doc, view3D,
+                            currentPlane, ref previousSketchPlaneId);
                         continue;
                     }
+                }
+                finally
+                {
+                    // FD-02: Always disable hook when leaving inner loop
+                    KeyboardHook.IsListening = false;
+                    KeyboardHook.SpacebarAccepted = false;
                 }
 
                 // ── ACCEPT: hide preview, subscribe events, launch dim command ─
                 AcceptAndLaunch(uidoc, uiapp, previewServer, ref previousSketchPlaneId);
                 return;
             }
+        }
+
+        /// <summary>
+        /// Updates the DC3D preview and commits the work plane in a single helper.
+        /// Reduces repetition in the inner loop branching.
+        /// </summary>
+        private static void UpdatePreviewAndPlane(PlanePreviewServer previewServer,
+            UIDocument uidoc, Document doc, View3D view3D,
+            PlaneResult planeResult, ref ElementId previousSketchPlaneId)
+        {
+            if (previewServer != null)
+            {
+                previewServer.SetPlane(planeResult.Plane, planeResult.Mode);
+                uidoc.UpdateAllOpenViews();
+            }
+
+            SetWorkPlaneTracked(doc, view3D, planeResult.Plane, ref previousSketchPlaneId);
+        }
+
+        /// <summary>
+        /// Returns true if two connector origins are within tolerance (0.01 ft ≈ 1/8").
+        /// Used by FD-03 Ctrl+click to detect re-clicking the same connector.
+        /// </summary>
+        private static bool IsSameConnectorOrigin(XYZ a, XYZ b)
+        {
+            if (a == null || b == null) return false;
+            double dx = a.X - b.X;
+            double dy = a.Y - b.Y;
+            double dz = a.Z - b.Z;
+            return (dx * dx + dy * dy + dz * dz) < 0.0001; // 0.01 ft squared
         }
 
         /// <summary>
@@ -392,7 +517,10 @@ namespace FabDims3D.Commands
         /// <summary>
         /// Creates a SketchPlane from the selected Plane, assigns it to the 3D view,
         /// and deletes the previous SketchPlane to prevent orphan accumulation.
-        /// Transaction is committed before returning.
+        ///
+        /// Order matters: create new → assign to view → delete old.
+        /// Revit refuses to delete a SketchPlane that is the view's active plane,
+        /// so we must detach the old one first by assigning the new one.
         /// </summary>
         private static bool SetWorkPlaneTracked(Document doc, View3D view3D, Plane plane,
             ref ElementId previousSketchPlaneId)
@@ -403,14 +531,19 @@ namespace FabDims3D.Commands
                 {
                     txn.Start();
 
+                    // 1. Create new SketchPlane
+                    var sketchPlane = SketchPlane.Create(doc, plane);
+
+                    // 2. Assign to view (detaches old SketchPlane from view)
+                    view3D.SketchPlane = sketchPlane;
+
+                    // 3. NOW delete the old one (no longer the view's active plane)
                     if (previousSketchPlaneId != ElementId.InvalidElementId)
                     {
                         try { doc.Delete(previousSketchPlaneId); }
-                        catch { /* previous plane may have been deleted externally */ }
+                        catch { /* previous plane may have been deleted externally or has dependents */ }
                     }
 
-                    var sketchPlane = SketchPlane.Create(doc, plane);
-                    view3D.SketchPlane = sketchPlane;
                     previousSketchPlaneId = sketchPlane.Id;
                     txn.Commit();
                     return true;
