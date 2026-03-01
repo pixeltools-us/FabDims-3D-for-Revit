@@ -1,8 +1,10 @@
 using Autodesk.Revit.Attributes;
 using Autodesk.Revit.DB;
+using Autodesk.Revit.DB.Fabrication;
 using Autodesk.Revit.UI;
 using Autodesk.Revit.UI.Selection;
 using FabDims3D.Core;
+using Pixeltools.Shared.Diagnostics;
 using Pixeltools.Shared.Revit;
 using Pixeltools.Shared.UI.Dialogs;
 using System;
@@ -19,6 +21,9 @@ namespace FabDims3D.Commands
     /// BasisZ, origin, IsConnected, axis-intersection results (C-E distance), fitting type
     /// inference, tee run/branch identification, and slope detection on straight pipes.
     ///
+    /// Also accepts Dimension elements — dumps SketchPlane info for each picked dimension,
+    /// and appends a full SketchPlane audit section covering the entire document.
+    ///
     /// Also validates Phase 0-A gate criteria (ConnectorCS reliability on FabParts):
     ///   Test 1: 90° elbow — C-E distance matches spec sheet within 1/8"
     ///   Test 2: 45° elbow — C-E = Tan(22.5°) × radius
@@ -28,7 +33,7 @@ namespace FabDims3D.Commands
     ///   Test 6: Connector iteration — same order each session (re-run same element to verify)
     ///   Test 7: TGM bitmap quality — fold into DimensionModeCommand preview testing
     ///
-    /// Usage: pick one or more FabricationParts. Output shown in DiagnosticOutputWindow.
+    /// Usage: pick one or more FabricationParts and/or Dimensions. Output shown in DiagnosticOutputWindow.
     /// </summary>
     [Transaction(TransactionMode.Manual)]
     public class ConnectorCSPrototype : ExternalCommand
@@ -40,32 +45,439 @@ namespace FabDims3D.Commands
             {
                 picked = UiDocument.Selection.PickObjects(
                     ObjectType.Element,
-                    new FabPartFilter(),
-                    "Window-select or click FabricationParts — press Finish when done");
+                    new FabPartOrDimFilter(),
+                    "Window-select FabricationParts or click Dimensions — press Finish when done");
             }
             catch (Autodesk.Revit.Exceptions.OperationCanceledException)
             {
                 return;
             }
 
-            var sb = new StringBuilder();
-            sb.AppendLine($"CONNECTOR CS PROTOTYPE — Phase 0-A Gate  ({picked.Count} parts)");
-            sb.AppendLine("════════════════════════════════════════");
-            sb.AppendLine();
-
-            int partIndex = 1;
-            foreach (var reference in picked)
+            try
             {
-                var elem = Document.GetElement(reference);
-                if (!(elem is FabricationPart fabPart))
-                    continue;
+                var sb = new StringBuilder();
+                sb.AppendLine($"CONNECTOR CS PROTOTYPE — Phase 0-A Gate  ({picked.Count} elements)");
+                sb.AppendLine("════════════════════════════════════════");
+                sb.AppendLine();
 
-                sb.AppendLine($"━━━ PART {partIndex++} of {picked.Count} ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━");
-                AppendPartData(sb, fabPart);
+                int partIndex = 1;
+                int dimIndex = 1;
+                foreach (var reference in picked)
+                {
+                    var elem = Document.GetElement(reference);
+                    if (elem is FabricationPart fabPart)
+                    {
+                        sb.AppendLine($"━━━ PART {partIndex++} ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━");
+                        AppendPartData(sb, fabPart);
+                    }
+                    else if (elem is Dimension dimension)
+                    {
+                        sb.AppendLine($"━━━ DIMENSION {dimIndex++} ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━");
+                        AppendDimensionData(sb, dimension);
+                    }
+                }
+
+                AppendSketchPlaneAudit(sb);
+
+                DiagnosticOutputWindow.Show($"Connector CS Prototype — {picked.Count} elements", sb.ToString());
+            }
+            catch (Exception ex)
+            {
+                if (ErrorLogger.IsInitialized)
+                    ErrorLogger.Instance.Log(ex, "ConnectorCSPrototype.Execute");
+                TaskDialog.Show("FabDims 3D — Diagnostic Error",
+                    $"An error occurred during diagnostic:\n\n{ex.GetType().Name}: {ex.Message}");
+            }
+        }
+
+        // ── Dimension data dump ───────────────────────────────────────────────────
+
+        private void AppendDimensionData(StringBuilder sb, Dimension dimension)
+        {
+            try
+            {
+                sb.AppendLine($"ElementId     : {dimension.Id.Value}");
+                sb.AppendLine($"Name          : {dimension.Name}");
+
+                try
+                {
+                    var dimType = dimension.DimensionType;
+                    sb.AppendLine($"DimensionType : {(dimType != null ? dimType.Name : "null")}");
+                }
+                catch (Exception ex)
+                {
+                    sb.AppendLine($"DimensionType : [error: {ex.GetType().Name}]");
+                }
+
+                // View and its SketchPlane
+                View dimView = null;
+                try
+                {
+                    dimView = dimension.View;
+                    if (dimView != null)
+                    {
+                        sb.AppendLine($"View          : \"{dimView.Name}\"  Id={dimView.Id.Value}");
+
+                        try
+                        {
+                            var sp = dimView.SketchPlane;
+                            if (sp != null)
+                            {
+                                sb.AppendLine($"View.SketchPlane Id   : {sp.Id.Value}");
+                                sb.AppendLine($"View.SketchPlane Name : \"{sp.Name}\"");
+                                try
+                                {
+                                    var plane = sp.GetPlane();
+                                    sb.AppendLine($"  Plane Origin : {FmtXYZ(plane.Origin)}");
+                                    sb.AppendLine($"  Plane Normal : {FmtXYZ(plane.Normal)}");
+                                }
+                                catch (Exception ex)
+                                {
+                                    sb.AppendLine($"  Plane data   : [error: {ex.GetType().Name}]");
+                                }
+                            }
+                            else
+                            {
+                                sb.AppendLine("View.SketchPlane : null");
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            sb.AppendLine($"View.SketchPlane : [error: {ex.GetType().Name}]");
+                        }
+                    }
+                    else
+                    {
+                        sb.AppendLine("View          : null");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    sb.AppendLine($"View          : [error: {ex.GetType().Name}]");
+                }
+
+                // Curve / line direction
+                try
+                {
+                    var curve = dimension.Curve;
+                    if (curve != null)
+                    {
+                        sb.AppendLine($"Curve type    : {curve.GetType().Name}");
+                        if (curve is Line line)
+                        {
+                            sb.AppendLine($"  Line Origin  : {FmtXYZ(line.Origin)}");
+                            sb.AppendLine($"  Line Dir     : {FmtXYZ(line.Direction)}");
+                        }
+                        else
+                        {
+                            sb.AppendLine($"  Start        : {FmtXYZ(curve.GetEndPoint(0))}");
+                            sb.AppendLine($"  End          : {FmtXYZ(curve.GetEndPoint(1))}");
+                        }
+                    }
+                    else
+                    {
+                        sb.AppendLine("Curve         : null");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    sb.AppendLine($"Curve         : [error: {ex.GetType().Name}]");
+                }
+            }
+            catch (Exception ex)
+            {
+                sb.AppendLine($"[AppendDimensionData error: {ex.GetType().Name}: {ex.Message}]");
             }
 
-            DiagnosticOutputWindow.Show($"Connector CS Prototype — {picked.Count} FabricationParts", sb.ToString());
+            sb.AppendLine();
         }
+
+        // ── SketchPlane & ReferencePlane audit ─────────────────────────────────
+
+        private void AppendSketchPlaneAudit(StringBuilder sb)
+        {
+            try
+            {
+                sb.AppendLine();
+                sb.AppendLine("════════════════════════════════════════");
+                sb.AppendLine("SKETCHPLANE / REFERENCEPLANE AUDIT");
+                sb.AppendLine("════════════════════════════════════════");
+                sb.AppendLine();
+
+                // ── 1. Collect ALL SketchPlanes ──────────────────────────────────
+                List<SketchPlane> allSketchPlanes;
+                try
+                {
+                    allSketchPlanes = new FilteredElementCollector(Document)
+                        .OfClass(typeof(SketchPlane))
+                        .Cast<SketchPlane>()
+                        .ToList();
+                }
+                catch (Exception ex)
+                {
+                    sb.AppendLine($"[Error collecting SketchPlanes: {ex.GetType().Name}: {ex.Message}]");
+                    return;
+                }
+
+                // ── 2. Collect ALL ReferencePlanes ───────────────────────────────
+                int refPlaneCount = 0;
+                try
+                {
+                    refPlaneCount = new FilteredElementCollector(Document)
+                        .OfClass(typeof(ReferencePlane))
+                        .GetElementCount();
+                }
+                catch (Exception ex)
+                {
+                    sb.AppendLine($"[Error collecting ReferencePlanes: {ex.GetType().Name}: {ex.Message}]");
+                }
+
+                // ── 3. Dimensions: active view + entire document ─────────────────
+                int viewDimCount = 0;
+                int docDimCount = 0;
+                try
+                {
+                    viewDimCount = new FilteredElementCollector(Document, Document.ActiveView.Id)
+                        .OfClass(typeof(Dimension))
+                        .GetElementCount();
+                }
+                catch (Exception ex)
+                {
+                    sb.AppendLine($"[Error collecting view Dimensions: {ex.GetType().Name}: {ex.Message}]");
+                }
+                try
+                {
+                    docDimCount = new FilteredElementCollector(Document)
+                        .OfClass(typeof(Dimension))
+                        .GetElementCount();
+                }
+                catch { }
+
+                // ── 4. Active view's current SketchPlane ─────────────────────────
+                string activeViewSPInfo = "none";
+                var activeView = Document.ActiveView;
+                try
+                {
+                    var activeViewSP = activeView.SketchPlane;
+                    if (activeViewSP != null)
+                        activeViewSPInfo = $"{activeViewSP.Id.Value}  \"{activeViewSP.Name}\"";
+                }
+                catch { }
+
+                sb.AppendLine($"Total SketchPlanes in document  : {allSketchPlanes.Count}");
+                sb.AppendLine($"Total ReferencePlanes in doc    : {refPlaneCount}");
+                sb.AppendLine($"Total Dimensions in document    : {docDimCount}");
+                sb.AppendLine($"Dimensions in active view       : {viewDimCount}");
+                sb.AppendLine($"Active view SketchPlane         : {activeViewSPInfo}");
+                sb.AppendLine();
+
+                // ── 5. Dependency analysis: which SketchPlanes host dimensions? ──
+                var dependencyFilter = new ElementClassFilter(typeof(Dimension));
+                int orphanCount = 0;
+                int hostedCount = 0;
+                int errorCount = 0;
+                var orphans = new List<(SketchPlane sp, string planeInfo)>();
+                var hosted = new List<(SketchPlane sp, int depCount, string planeInfo)>();
+
+                foreach (var sp in allSketchPlanes)
+                {
+                    try
+                    {
+                        string planeInfo;
+                        try
+                        {
+                            var plane = sp.GetPlane();
+                            planeInfo = $"Origin={FmtXYZ(plane.Origin)} Normal={FmtXYZ(plane.Normal)}";
+                        }
+                        catch
+                        {
+                            planeInfo = "[plane data unavailable]";
+                        }
+
+                        var dependents = sp.GetDependentElements(dependencyFilter);
+                        int depCount = dependents?.Count ?? 0;
+
+                        if (depCount == 0)
+                        {
+                            orphanCount++;
+                            orphans.Add((sp, planeInfo));
+                        }
+                        else
+                        {
+                            hostedCount++;
+                            hosted.Add((sp, depCount, planeInfo));
+                        }
+                    }
+                    catch
+                    {
+                        errorCount++;
+                    }
+                }
+
+                sb.AppendLine("DEPENDENCY SUMMARY");
+                sb.AppendLine("──────────────────");
+                sb.AppendLine($"SketchPlanes hosting dimensions : {hostedCount}");
+                sb.AppendLine($"Orphan SketchPlanes (0 dims)    : {orphanCount}");
+                if (errorCount > 0)
+                    sb.AppendLine($"Error reading dependencies      : {errorCount}");
+                sb.AppendLine();
+
+                // ── 6. Group SketchPlanes by name pattern ────────────────────────
+                try
+                {
+                    var byName = allSketchPlanes
+                        .GroupBy(sp => sp.Name)
+                        .OrderByDescending(g => g.Count());
+
+                    sb.AppendLine("SketchPlanes by name:");
+                    foreach (var group in byName)
+                        sb.AppendLine($"  \"{group.Key}\" × {group.Count()}");
+                    sb.AppendLine();
+                }
+                catch (Exception ex)
+                {
+                    sb.AppendLine($"[Error grouping by name: {ex.GetType().Name}: {ex.Message}]");
+                }
+
+                // ── 7. Hosted SketchPlanes (have dimension dependents) ───────────
+                if (hosted.Count > 0)
+                {
+                    sb.AppendLine($"HOSTED SKETCHPLANES ({hosted.Count})");
+                    sb.AppendLine("─────────────────────────────");
+                    foreach (var (sp, depCount, planeInfo) in hosted.Take(30))
+                        sb.AppendLine($"  [{sp.Id.Value}] \"{sp.Name}\"  dims={depCount}  {planeInfo}");
+                    if (hosted.Count > 30)
+                        sb.AppendLine($"  ... and {hosted.Count - 30} more");
+                    sb.AppendLine();
+                }
+
+                // ── 8. Orphan SketchPlanes (no dimension dependents) ─────────────
+                if (orphans.Count > 0)
+                {
+                    sb.AppendLine($"ORPHAN SKETCHPLANES ({orphans.Count}) — no dimension dependents");
+                    sb.AppendLine("─────────────────────────────────────────────────────");
+                    foreach (var (sp, planeInfo) in orphans.Take(50))
+                        sb.AppendLine($"  [{sp.Id.Value}] \"{sp.Name}\"  {planeInfo}");
+                    if (orphans.Count > 50)
+                        sb.AppendLine($"  ... and {orphans.Count - 50} more");
+                    sb.AppendLine();
+                }
+
+                // ── 9. Shared-plane detection ────────────────────────────────────
+                // Check if multiple SketchPlanes define the same infinite plane
+                // (same normal direction, same distance from origin). These could be
+                // deduplicated with a reuse cache.
+                try
+                {
+                    AppendDuplicatePlaneAnalysis(sb, allSketchPlanes);
+                }
+                catch (Exception ex)
+                {
+                    sb.AppendLine($"[Duplicate analysis error: {ex.GetType().Name}: {ex.Message}]");
+                }
+            }
+            catch (Exception ex)
+            {
+                sb.AppendLine($"[AppendSketchPlaneAudit error: {ex.GetType().Name}: {ex.Message}]");
+            }
+        }
+
+        /// <summary>
+        /// Identifies groups of SketchPlanes that define the same infinite plane
+        /// (same normal and on-plane origin). These are deduplication candidates.
+        /// Two planes are "same" if normals are parallel (dot ≈ ±1) and the vector
+        /// between origins is perpendicular to the normal (distance ≈ 0).
+        /// </summary>
+        private void AppendDuplicatePlaneAnalysis(StringBuilder sb, List<SketchPlane> sketchPlanes)
+        {
+            const double NormalTolerance = 0.001;  // ~0.06° angular tolerance
+            const double DistanceTolerance = 0.001; // ft (~0.012")
+
+            // Extract plane data, skip any that fail
+            var planeData = new List<(SketchPlane sp, XYZ normal, XYZ origin)>();
+            foreach (var sp in sketchPlanes)
+            {
+                try
+                {
+                    var plane = sp.GetPlane();
+                    planeData.Add((sp, plane.Normal, plane.Origin));
+                }
+                catch { }
+            }
+
+            if (planeData.Count < 2) return;
+
+            // Group by same infinite plane using union-find-style clustering
+            var visited = new bool[planeData.Count];
+            var groups = new List<List<int>>();
+
+            for (int i = 0; i < planeData.Count; i++)
+            {
+                if (visited[i]) continue;
+                var group = new List<int> { i };
+                visited[i] = true;
+
+                for (int j = i + 1; j < planeData.Count; j++)
+                {
+                    if (visited[j]) continue;
+
+                    var (_, nI, oI) = planeData[i];
+                    var (_, nJ, oJ) = planeData[j];
+
+                    // Check normals are parallel (dot ≈ ±1)
+                    double dot = nI.DotProduct(nJ);
+                    if (Math.Abs(Math.Abs(dot) - 1.0) > NormalTolerance) continue;
+
+                    // Check origins are coplanar (distance from origin to other plane ≈ 0)
+                    XYZ delta = oJ - oI;
+                    double dist = Math.Abs(delta.DotProduct(nI));
+                    if (dist > DistanceTolerance) continue;
+
+                    group.Add(j);
+                    visited[j] = true;
+                }
+
+                groups.Add(group);
+            }
+
+            // Report only groups with duplicates (size > 1)
+            var dupeGroups = groups.Where(g => g.Count > 1).ToList();
+
+            if (dupeGroups.Count == 0)
+            {
+                sb.AppendLine("DUPLICATE PLANE ANALYSIS");
+                sb.AppendLine("────────────────────────");
+                sb.AppendLine("No duplicate planes detected — each SketchPlane defines a unique infinite plane.");
+                sb.AppendLine();
+                return;
+            }
+
+            int totalDupes = dupeGroups.Sum(g => g.Count) - dupeGroups.Count; // excess beyond 1 per group
+            sb.AppendLine($"DUPLICATE PLANE ANALYSIS — {totalDupes} reuse candidates across {dupeGroups.Count} plane groups");
+            sb.AppendLine("──────────────────────────────────────────────────────────────────────────");
+            sb.AppendLine("These SketchPlanes define the same infinite plane and could share one element:");
+            sb.AppendLine();
+
+            int shown = 0;
+            foreach (var group in dupeGroups.Take(15))
+            {
+                var (_, normal, origin) = planeData[group[0]];
+                sb.AppendLine($"  Plane: Normal={FmtXYZ(normal)} thru Origin={FmtXYZ(origin)}");
+                foreach (int idx in group.Take(10))
+                {
+                    var sp = planeData[idx].sp;
+                    sb.AppendLine($"    [{sp.Id.Value}] \"{sp.Name}\"");
+                }
+                if (group.Count > 10)
+                    sb.AppendLine($"    ... and {group.Count - 10} more");
+                sb.AppendLine();
+                shown++;
+            }
+            if (dupeGroups.Count > 15)
+                sb.AppendLine($"  ... and {dupeGroups.Count - 15} more plane groups");
+        }
+
+        // ── FabricationPart data dump ─────────────────────────────────────────────
 
         private void AppendPartData(StringBuilder sb, FabricationPart fabPart)
         {
@@ -304,9 +716,9 @@ namespace FabDims3D.Commands
 
         // ── Selection filter ─────────────────────────────────────────────────────
 
-        private class FabPartFilter : ISelectionFilter
+        private class FabPartOrDimFilter : ISelectionFilter
         {
-            public bool AllowElement(Element elem) => elem is FabricationPart;
+            public bool AllowElement(Element elem) => elem is FabricationPart || elem is Dimension;
             public bool AllowReference(Reference reference, XYZ position) => true;
         }
     }
