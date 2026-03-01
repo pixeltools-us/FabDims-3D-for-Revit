@@ -11,18 +11,26 @@ using Pixeltools.Shared.Revit;
 namespace FabDims3D.Commands
 {
     /// <summary>
-    /// Phase 0 MVP: Dimension Mode
+    /// Phase 0 MVP: Dimension Mode — ISO Dimension workflow
     ///
-    /// Workflow:
-    ///   1. User clicks a MEP fabrication part in an orthographic 3D view
-    ///   2. Tool reads connector CS, classifies fitting, computes anchor + work plane
-    ///   3. DC3D wireframe preview shows current plane orientation
-    ///   4. User clicks to cycle planes (Model / Connector); Escape accepts
-    ///   5. Work plane is committed via transaction, then Aligned Dimension launches via PostCommand
-    ///   6. After dimension placed, command re-activates via ExternalEvent
-    ///   7. Double-Escape exits the tool entirely
+    /// Workflow (PickObject-based, camera-independent):
+    ///   OUTER LOOP:
+    ///     PickObject → FabPart or Dimension
+    ///     FabPart: find nearest connector → compute 2 planes from connector CS → show DC3D preview
+    ///     Dimension: inherit its work plane → accept immediately
     ///
-    /// In 2D views: work plane selection is skipped; Aligned Dimension activates directly.
+    ///   INNER LOOP (plane selection):
+    ///     PickObject again:
+    ///       Same FabPart  → rotate (cycle planes)
+    ///       Diff FabPart  → move (recompute for new fitting)
+    ///       Dimension     → inherit plane → accept
+    ///       Escape        → accept current plane
+    ///
+    ///   ACCEPT:
+    ///     Commit SketchPlane, hide DC3D, subscribe Idling+DocChanged, PostCommand AlignedDimension
+    ///
+    ///   After user places dims, Escape → Idling detects → ExternalEvent → re-enter OUTER LOOP
+    ///   Escape from OUTER LOOP → exit tool
     /// </summary>
     [Transaction(TransactionMode.Manual)]
     public class DimensionModeCommand : ExternalCommand
@@ -36,7 +44,6 @@ namespace FabDims3D.Commands
         /// Static entry point for running the full Dimension Mode workflow.
         /// Called from Execute() (normal button click) and from ReactivateHandler
         /// (ExternalEvent re-invocation after dimension placement).
-        /// Issue #3 fix: avoids fragile LookupCommandId for re-activation.
         /// </summary>
         public static void ExecuteFromEvent(UIApplication uiapp)
         {
@@ -54,7 +61,6 @@ namespace FabDims3D.Commands
                     return;
                 }
 
-                // Reject non-graphical contexts
                 if (view.ViewType == ViewType.Schedule ||
                     view.ViewType == ViewType.ProjectBrowser ||
                     view.ViewType == ViewType.SystemBrowser ||
@@ -73,7 +79,6 @@ namespace FabDims3D.Commands
                     return;
                 }
 
-                // Reject perspective 3D views (cannot host annotations)
                 if (view3D.IsPerspective)
                 {
                     TaskDialog.Show("FabDims 3D",
@@ -96,25 +101,22 @@ namespace FabDims3D.Commands
 
                 try
                 {
-                    // ── Element selection loop ───────────────────────────────────
                     RunSelectionLoop(doc, uidoc, uiapp, view3D, previewServer);
                 }
                 finally
                 {
-                    // ── Cleanup: hide DC3D preview ───────────────────────────────
                     if (previewServer != null)
                     {
                         previewServer.Hide();
                         uidoc.UpdateAllOpenViews();
                     }
 
-                    // ── Cleanup: restore 3D view lock state ──────────────────────
                     RestoreViewLock(doc, view3D, wasLocked, savedOrientation);
                 }
             }
             catch (Autodesk.Revit.Exceptions.OperationCanceledException)
             {
-                // User pressed Escape during PickObject — normal exit path
+                // User pressed Escape — normal exit path
             }
             catch (Exception ex)
             {
@@ -123,37 +125,58 @@ namespace FabDims3D.Commands
             }
         }
 
+        // ── Selection loop: outer (element pick) + inner (plane cycle) ────────────
+
         private static void RunSelectionLoop(Document doc, UIDocument uidoc, UIApplication uiapp,
             View3D view3D, PlanePreviewServer previewServer)
         {
-            var filter = new FabPartFilter();
+            var filter = new FabPartOrDimFilter();
+            ElementId previousSketchPlaneId = ElementId.InvalidElementId;
 
+            // ── OUTER LOOP: pick an element to start ──────────────────────────
             while (true)
             {
-                // ── Re-read view direction each iteration (Issue #2) ─────────
-                // User may have orbited the view between picks.
-                var viewDirection = view3D.ViewDirection;
-
-                // ── Pick a FabricationPart ───────────────────────────────────
-                Reference picked;
+                Reference outerPick;
                 try
                 {
-                    picked = uidoc.Selection.PickObject(
+                    outerPick = uidoc.Selection.PickObject(
                         ObjectType.Element, filter,
-                        "Select a fabrication part (Escape to exit)");
+                        "Select a fabrication part or dimension (Escape to exit)");
                 }
                 catch (Autodesk.Revit.Exceptions.OperationCanceledException)
                 {
-                    // First Escape: exit the tool
+                    // Escape from outer loop → exit tool entirely
                     return;
                 }
 
-                if (picked == null) return;
-                var element = doc.GetElement(picked.ElementId);
-                if (!(element is FabricationPart fabPart)) continue;
+                if (outerPick == null) return;
+                var outerElement = doc.GetElement(outerPick.ElementId);
 
-                // ── Classify fitting and compute anchor ──────────────────────
-                var classification = FittingTypeResolver.Classify(fabPart);
+                // ── Dimension picked → inherit plane, skip to ACCEPT ──────────
+                if (outerElement is Dimension)
+                {
+                    var inheritedPlane = TryGetViewSketchPlane(view3D);
+                    if (inheritedPlane != null)
+                    {
+                        if (previewServer != null)
+                        {
+                            previewServer.SetPlane(inheritedPlane, PlaneMode.Dimension);
+                            uidoc.UpdateAllOpenViews();
+                        }
+
+                        if (!SetWorkPlaneTracked(doc, view3D, inheritedPlane, ref previousSketchPlaneId))
+                            continue;
+
+                        AcceptAndLaunch(uidoc, uiapp, previewServer, ref previousSketchPlaneId);
+                        return;
+                    }
+                    // Couldn't read plane — fall through to re-pick
+                    continue;
+                }
+
+                // ── FabPart picked ────────────────────────────────────────────
+                if (!(outerElement is FabricationPart fabPart)) continue;
+
                 var connectors = FittingTypeResolver.GetPhysicalConnectors(fabPart);
                 if (connectors.Count == 0)
                 {
@@ -161,122 +184,216 @@ namespace FabDims3D.Commands
                     continue;
                 }
 
-                var anchorResult = AnchorComputer.Compute(classification, connectors);
-                var anchor = anchorResult.Point;
+                var connector = FindNearestConnector(connectors, outerPick);
+                var classification = FittingTypeResolver.Classify(fabPart);
+                var anchor = AnchorComputer.Compute(classification, connectors).Point;
+                var viewDirection = view3D.ViewDirection;
 
-                // ── Compute candidate planes ─────────────────────────────────
-                var candidates = PlaneSelector.GetCandidates(
-                    connectors[0], anchor, viewDirection);
-
+                var candidates = PlaneSelector.GetCandidates(connector, anchor, viewDirection);
                 if (candidates.Count == 0)
                 {
                     TaskDialog.Show("FabDims 3D", "No valid work planes could be computed for this part.");
                     continue;
                 }
 
-                // ── Plane cycle (click to cycle, Escape to accept) ───────────
                 int planeIndex = 0;
-                var selectedPlane = candidates[planeIndex];
+                var currentPlane = candidates[planeIndex];
 
-                // Show initial preview
+                // Show preview + set initial SketchPlane
                 if (previewServer != null)
                 {
-                    previewServer.SetPlane(selectedPlane.Plane, selectedPlane.Mode);
+                    previewServer.SetPlane(currentPlane.Plane, currentPlane.Mode);
                     uidoc.UpdateAllOpenViews();
                 }
 
-                // Issue #1 fix: set initial SketchPlane BEFORE PickPoint
-                // (PickPoint throws InvalidOperationException if no SketchPlane is set on a 3D view)
-                ElementId previousSketchPlaneId = ElementId.InvalidElementId;
-                bool initialPlaneSet = SetWorkPlaneTracked(
-                    doc, view3D, selectedPlane.Plane, ref previousSketchPlaneId);
-
-                if (!initialPlaneSet)
+                if (!SetWorkPlaneTracked(doc, view3D, currentPlane.Plane, ref previousSketchPlaneId))
                     continue;
 
-                // If multiple candidates, let user cycle
-                if (candidates.Count > 1)
+                // Track the current element for same-element detection
+                ElementId currentElementId = outerPick.ElementId;
+
+                // ── INNER LOOP: cycle / move / inherit / accept ───────────────
+                bool accepted = false;
+                while (!accepted)
                 {
-                    planeIndex = RunPlaneCycle(
-                        doc, uidoc, view3D, candidates, previewServer,
-                        planeIndex, ref previousSketchPlaneId);
-                    selectedPlane = candidates[planeIndex];
+                    Reference innerPick;
+                    try
+                    {
+                        string label = candidates[planeIndex].Label;
+                        innerPick = uidoc.Selection.PickObject(
+                            ObjectType.Element, filter,
+                            $"Plane: {label} — Click same part to cycle, different part to move, Escape to accept");
+                    }
+                    catch (Autodesk.Revit.Exceptions.OperationCanceledException)
+                    {
+                        // Escape from inner loop → accept current plane
+                        accepted = true;
+                        break;
+                    }
+
+                    if (innerPick == null) { accepted = true; break; }
+                    var innerElement = doc.GetElement(innerPick.ElementId);
+
+                    // ── Dimension picked → inherit + accept ───────────────────
+                    if (innerElement is Dimension)
+                    {
+                        var inheritedPlane = TryGetViewSketchPlane(view3D);
+                        if (inheritedPlane != null)
+                        {
+                            if (previewServer != null)
+                            {
+                                previewServer.SetPlane(inheritedPlane, PlaneMode.Dimension);
+                                uidoc.UpdateAllOpenViews();
+                            }
+
+                            SetWorkPlaneTracked(doc, view3D, inheritedPlane, ref previousSketchPlaneId);
+                        }
+                        accepted = true;
+                        break;
+                    }
+
+                    // ── Same FabPart → rotate (cycle planes) ──────────────────
+                    if (innerPick.ElementId == currentElementId)
+                    {
+                        if (candidates.Count > 1)
+                        {
+                            planeIndex = PlaneSelector.CycleIndex(planeIndex, candidates.Count);
+                            currentPlane = candidates[planeIndex];
+
+                            if (previewServer != null)
+                            {
+                                previewServer.SetPlane(currentPlane.Plane, currentPlane.Mode);
+                                uidoc.UpdateAllOpenViews();
+                            }
+
+                            SetWorkPlaneTracked(doc, view3D, currentPlane.Plane, ref previousSketchPlaneId);
+                        }
+                        // If only 1 candidate, clicking same part is a no-op — stay in inner loop
+                        continue;
+                    }
+
+                    // ── Different FabPart → move to new fitting ───────────────
+                    if (innerElement is FabricationPart newFabPart)
+                    {
+                        var newConnectors = FittingTypeResolver.GetPhysicalConnectors(newFabPart);
+                        if (newConnectors.Count == 0)
+                        {
+                            TaskDialog.Show("FabDims 3D", "No physical connectors found on this part.");
+                            continue;
+                        }
+
+                        connector = FindNearestConnector(newConnectors, innerPick);
+                        classification = FittingTypeResolver.Classify(newFabPart);
+                        anchor = AnchorComputer.Compute(classification, newConnectors).Point;
+                        viewDirection = view3D.ViewDirection;
+
+                        candidates = PlaneSelector.GetCandidates(connector, anchor, viewDirection);
+                        if (candidates.Count == 0)
+                        {
+                            TaskDialog.Show("FabDims 3D", "No valid work planes could be computed for this part.");
+                            continue;
+                        }
+
+                        planeIndex = 0;
+                        currentPlane = candidates[planeIndex];
+                        currentElementId = innerPick.ElementId;
+
+                        if (previewServer != null)
+                        {
+                            previewServer.SetPlane(currentPlane.Plane, currentPlane.Mode);
+                            uidoc.UpdateAllOpenViews();
+                        }
+
+                        SetWorkPlaneTracked(doc, view3D, currentPlane.Plane, ref previousSketchPlaneId);
+                        continue;
+                    }
                 }
 
-                // ── Final work plane commit (may already be set from cycle) ──
-                // Issue #4: SetWorkPlaneTracked deletes old SketchPlane before creating new
-                bool planeSet = SetWorkPlaneTracked(
-                    doc, view3D, selectedPlane.Plane, ref previousSketchPlaneId);
-                if (!planeSet) continue;
-
-                // ── Hide preview before launching native command ──────────────
-                if (previewServer != null)
-                {
-                    previewServer.Hide();
-                    uidoc.UpdateAllOpenViews();
-                }
-
-                // ── Subscribe for command repetition ─────────────────────────
-                App.PrepareForDimensionCycle(uiapp);
-
-                // ── Launch Aligned Dimension — MUST be last API call ─────────
-                LaunchAlignedDimension(uiapp);
-
-                // Return Result.Succeeded — PostCommand fires after Execute() returns.
-                // Command re-activation handled by Idling + ExternalEvent in App.cs.
+                // ── ACCEPT: hide preview, subscribe events, launch dim command ─
+                AcceptAndLaunch(uidoc, uiapp, previewServer, ref previousSketchPlaneId);
                 return;
             }
         }
 
         /// <summary>
-        /// Cycles through plane candidates using PickPoint. Each click advances
-        /// to the next plane; Escape accepts the current selection.
-        /// Issue #1: SketchPlane is set before each PickPoint call.
-        /// Issue #4: previous SketchPlane is deleted before creating a new one.
+        /// Hides the DC3D preview, subscribes for dimension cycle detection,
+        /// and launches the native Aligned Dimension command. Must be the last
+        /// thing called before returning from the selection loop.
         /// </summary>
-        private static int RunPlaneCycle(Document doc, UIDocument uidoc, View3D view3D,
-            List<PlaneResult> candidates, PlanePreviewServer previewServer,
-            int currentIndex, ref ElementId previousSketchPlaneId)
+        private static void AcceptAndLaunch(UIDocument uidoc, UIApplication uiapp,
+            PlanePreviewServer previewServer, ref ElementId previousSketchPlaneId)
         {
-            while (true)
+            if (previewServer != null)
+            {
+                previewServer.Hide();
+                uidoc.UpdateAllOpenViews();
+            }
+
+            App.PrepareForDimensionCycle(uiapp);
+            LaunchAlignedDimension(uiapp);
+        }
+
+        // ── Helpers ───────────────────────────────────────────────────────────────
+
+        /// <summary>
+        /// Finds the connector whose origin is closest to the pick point.
+        /// Falls back to connectors[0] if GlobalPoint is unavailable.
+        /// </summary>
+        private static Connector FindNearestConnector(List<Connector> connectors, Reference pick)
+        {
+            if (connectors.Count == 1) return connectors[0];
+
+            XYZ pickPoint = null;
+            try { pickPoint = pick.GlobalPoint; }
+            catch { /* GlobalPoint can be null/throw on some pick types */ }
+
+            if (pickPoint == null) return connectors[0];
+
+            Connector nearest = connectors[0];
+            double bestDist = double.MaxValue;
+
+            foreach (var c in connectors)
             {
                 try
                 {
-                    string label = candidates[currentIndex].Label;
-                    uidoc.Selection.PickPoint(
-                        ObjectSnapTypes.None,
-                        $"Plane: {label} — Click to cycle, Escape to accept");
-
-                    // Click received -> cycle to next plane
-                    currentIndex = PlaneSelector.CycleIndex(currentIndex, candidates.Count);
-                    var next = candidates[currentIndex];
-
-                    if (previewServer != null)
+                    var origin = c.CoordinateSystem.Origin;
+                    double dx = origin.X - pickPoint.X;
+                    double dy = origin.Y - pickPoint.Y;
+                    double dz = origin.Z - pickPoint.Z;
+                    double dist = dx * dx + dy * dy + dz * dz; // squared distance — no sqrt needed
+                    if (dist < bestDist)
                     {
-                        previewServer.SetPlane(next.Plane, next.Mode);
-                        uidoc.UpdateAllOpenViews();
+                        bestDist = dist;
+                        nearest = c;
                     }
-
-                    // Update the SketchPlane for the next PickPoint call
-                    SetWorkPlaneTracked(doc, view3D, next.Plane, ref previousSketchPlaneId);
                 }
-                catch (Autodesk.Revit.Exceptions.OperationCanceledException)
-                {
-                    // Escape = accept current plane
-                    return currentIndex;
-                }
+                catch { /* skip connectors with invalid CS */ }
             }
+
+            return nearest;
+        }
+
+        /// <summary>
+        /// Tries to read the current SketchPlane from the 3D view and return its Plane.
+        /// Returns null if no SketchPlane is set or if reading fails.
+        /// </summary>
+        private static Plane TryGetViewSketchPlane(View3D view3D)
+        {
+            try
+            {
+                var sp = view3D.SketchPlane;
+                if (sp != null)
+                    return sp.GetPlane();
+            }
+            catch { /* SketchPlane may not be set */ }
+            return null;
         }
 
         /// <summary>
         /// Creates a SketchPlane from the selected Plane, assigns it to the 3D view,
-        /// and deletes the previous SketchPlane to prevent orphan accumulation (Issue #4).
-        /// Transaction is committed before returning (required before PostCommand/PickPoint).
+        /// and deletes the previous SketchPlane to prevent orphan accumulation.
+        /// Transaction is committed before returning.
         /// </summary>
-        /// <param name="previousSketchPlaneId">
-        /// Tracks the ElementId of the previous SketchPlane. Updated to the new SketchPlane's Id
-        /// on success. The previous one is deleted within the same transaction.
-        /// </param>
         private static bool SetWorkPlaneTracked(Document doc, View3D view3D, Plane plane,
             ref ElementId previousSketchPlaneId)
         {
@@ -286,7 +403,6 @@ namespace FabDims3D.Commands
                 {
                     txn.Start();
 
-                    // Delete the previous SketchPlane to prevent orphan accumulation
                     if (previousSketchPlaneId != ElementId.InvalidElementId)
                     {
                         try { doc.Delete(previousSketchPlaneId); }
@@ -313,7 +429,7 @@ namespace FabDims3D.Commands
         }
 
         /// <summary>
-        /// Posts the native Aligned Dimension command. Must be the absolute last API call in Execute.
+        /// Posts the native Aligned Dimension command. Must be the absolute last API call.
         /// </summary>
         private static void LaunchAlignedDimension(UIApplication uiapp)
         {
@@ -359,9 +475,13 @@ namespace FabDims3D.Commands
 
         // ── Selection filter ─────────────────────────────────────────────────────
 
-        private class FabPartFilter : ISelectionFilter
+        /// <summary>
+        /// Allows selection of FabricationPart and Dimension elements.
+        /// </summary>
+        private class FabPartOrDimFilter : ISelectionFilter
         {
-            public bool AllowElement(Element elem) => elem is FabricationPart;
+            public bool AllowElement(Element elem) =>
+                elem is FabricationPart || elem is Dimension;
             public bool AllowReference(Reference reference, XYZ position) => false;
         }
     }

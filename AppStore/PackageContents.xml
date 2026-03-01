@@ -5,7 +5,7 @@
     AutodeskProduct="Revit"
     Name="FabDims 3D for Revit"
     Description="Fast 3D work-plane dimensioning for MEP fabrication spools"
-    AppVersion="1.0.0.0"
+    AppVersion="0.9.0.0"
     Author="Pixeltools"
     Icon="./icon.ico"
     OnlineDocumentation="https://pixeltools.us/docs/fabdims3d-help.html"
@@ -21,7 +21,7 @@
   <!-- Revit 2024 -->
   <Components Description="Revit 2024">
     <RuntimeRequirements OS="Win64" Platform="Revit" SeriesMin="R2024" SeriesMax="R2024" />
-    <ComponentEntry AppName="FabDims3D" Version="1.0.0.0"
+    <ComponentEntry AppName="FabDims3D" Version="0.9.0.0"
                     ModuleName="./Contents/2024/FabDims3D.addin"
                     AppDescription="FabDims 3D for Revit 2024" />
   </Components>
@@ -29,7 +29,7 @@
   <!-- Revit 2025 -->
   <Components Description="Revit 2025">
     <RuntimeRequirements OS="Win64" Platform="Revit" SeriesMin="R2025" SeriesMax="R2025" />
-    <ComponentEntry AppName="FabDims3D" Version="1.0.0.0"
+    <ComponentEntry AppName="FabDims3D" Version="0.9.0.0"
                     ModuleName="./Contents/2025/FabDims3D.addin"
                     AppDescription="FabDims 3D for Revit 2025" />
   </Components>
@@ -37,7 +37,7 @@
   <!-- Revit 2026 -->
   <Components Description="Revit 2026">
     <RuntimeRequirements OS="Win64" Platform="Revit" SeriesMin="R2026" SeriesMax="R2026" />
-    <ComponentEntry AppName="FabDims3D" Version="1.0.0.0"
+    <ComponentEntry AppName="FabDims3D" Version="0.9.0.0"
                     ModuleName="./Contents/2026/FabDims3D.addin"
                     AppDescription="FabDims 3D for Revit 2026" />
   </Components>

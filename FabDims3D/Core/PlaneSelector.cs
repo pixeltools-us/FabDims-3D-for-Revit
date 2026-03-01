@@ -9,10 +9,10 @@ namespace FabDims3D.Core
     /// </summary>
     public enum PlaneMode
     {
-        /// <summary>Aligned with project X/Y/Z axes (quantized to nearest orthogonal).</summary>
-        Model,
-        /// <summary>Aligned with the connector's BasisX/BasisY/BasisZ coordinate system.</summary>
-        Connector,
+        /// <summary>Normal = connector BasisX → plane spans BasisZ (pipe) + BasisY.</summary>
+        ConnectorA,
+        /// <summary>Normal = connector BasisY → plane spans BasisZ (pipe) + BasisX.</summary>
+        ConnectorB,
         /// <summary>Inherited from an existing dimension's work plane.</summary>
         Dimension
     }
@@ -35,62 +35,54 @@ namespace FabDims3D.Core
     }
 
     /// <summary>
-    /// Computes candidate work planes for dimensioning from connector data and view direction.
-    /// Provides toggle/cycle between Model, Connector, and Dimension modes.
+    /// Computes candidate work planes for dimensioning from connector data.
+    /// Planes are derived from the connector coordinate system so they are
+    /// camera-independent — orbiting the 3D view does NOT change the plane.
+    /// Both candidate planes always contain the pipe centerline (BasisZ).
     /// </summary>
     public static class PlaneSelector
     {
         /// <summary>
-        /// Computes available planes for the given connector and view direction.
-        /// Returns up to 3 candidates (Model, Connector, and optionally Dimension).
-        /// Filters out planes that would produce edge-on (illegible) dimensions in the current view.
+        /// Computes candidate planes from the connector's coordinate system.
+        /// Returns up to 3 candidates (ConnectorA, ConnectorB, and optionally Dimension).
+        /// Filters out planes that would appear edge-on in the current view.
         /// </summary>
         /// <param name="connector">The selected connector whose CS defines the plane orientations.</param>
         /// <param name="anchor">The computed anchor point (plane passes through this).</param>
-        /// <param name="viewDirection">The current 3D view's forward direction (ViewDirection property).</param>
-        /// <param name="inheritedPlane">Optional: plane inherited from an existing dimension. Null if none.</param>
+        /// <param name="viewDirection">The current 3D view's forward direction (for legibility filter only).</param>
+        /// <param name="inheritedPlane">Optional: plane inherited from an existing dimension.</param>
         public static List<PlaneResult> GetCandidates(
             Connector connector, XYZ anchor, XYZ viewDirection, Plane inheritedPlane = null)
         {
+            if (connector == null) return new List<PlaneResult>();
+
             var candidates = new List<PlaneResult>();
-
-            // Model plane: quantize the VIEW direction to nearest project axis.
-            // The plane normal faces the viewer, so dimensions lie along the pipe run.
-            var modelNormal = QuantizeToProjectAxis(viewDirection);
-            var modelPlane = Plane.CreateByNormalAndOrigin(modelNormal, anchor);
-            if (IsLegibleInView(modelNormal, viewDirection))
-                candidates.Add(new PlaneResult(modelPlane, PlaneMode.Model, "Model"));
-
-            // Connector plane: pick the connector basis vector (BasisX or BasisY) most
-            // aligned with the view direction. Both are perpendicular to BasisZ (flow),
-            // so the resulting plane contains the pipe run. Choosing the one closer to
-            // the view direction makes the plane face the viewer.
             var cs = connector.CoordinateSystem;
-            double dotX = Math.Abs(
-                cs.BasisX.X * viewDirection.X +
-                cs.BasisX.Y * viewDirection.Y +
-                cs.BasisX.Z * viewDirection.Z);
-            double dotY = Math.Abs(
-                cs.BasisY.X * viewDirection.X +
-                cs.BasisY.Y * viewDirection.Y +
-                cs.BasisY.Z * viewDirection.Z);
-            var connNormal = dotX >= dotY ? cs.BasisX : cs.BasisY;
 
-            // Issue #7 fix: skip Connector plane if its normal is nearly parallel to Model plane
-            // (|dot| > 0.99). For orthogonal routing, both planes are identical — cycling
-            // between them is confusing.
-            double modelConnDot = Math.Abs(
-                modelNormal.X * connNormal.X +
-                modelNormal.Y * connNormal.Y +
-                modelNormal.Z * connNormal.Z);
-            bool connectorIsDuplicate = modelConnDot > 0.99;
+            // Plane A: normal = BasisX → plane spans BasisZ (pipe direction) + BasisY
+            var normalA = cs.BasisX;
+            var planeA = Plane.CreateByNormalAndOrigin(normalA, anchor);
+            bool aLegible = IsLegibleInView(normalA, viewDirection);
 
-            if (!connectorIsDuplicate)
-            {
-                var connPlane = Plane.CreateByNormalAndOrigin(connNormal, anchor);
-                if (IsLegibleInView(connNormal, viewDirection))
-                    candidates.Add(new PlaneResult(connPlane, PlaneMode.Connector, "Connector"));
-            }
+            // Plane B: normal = BasisY → plane spans BasisZ (pipe direction) + BasisX
+            var normalB = cs.BasisY;
+            var planeB = Plane.CreateByNormalAndOrigin(normalB, anchor);
+            bool bLegible = IsLegibleInView(normalB, viewDirection);
+
+            // Skip duplicate: if A and B normals are nearly parallel (|dot| > 0.99),
+            // only offer one. This can happen with degenerate connector CS.
+            double abDot = Math.Abs(
+                normalA.X * normalB.X +
+                normalA.Y * normalB.Y +
+                normalA.Z * normalB.Z);
+            bool bIsDuplicate = abDot > 0.99;
+
+            // Add planes that pass the legibility filter
+            if (aLegible)
+                candidates.Add(new PlaneResult(planeA, PlaneMode.ConnectorA, "Plane A"));
+
+            if (!bIsDuplicate && bLegible)
+                candidates.Add(new PlaneResult(planeB, PlaneMode.ConnectorB, "Plane B"));
 
             // Dimension plane: inherited from existing dimension
             if (inheritedPlane != null)
@@ -99,16 +91,13 @@ namespace FabDims3D.Core
                     candidates.Add(new PlaneResult(inheritedPlane, PlaneMode.Dimension, "Dimension"));
             }
 
-            // If no planes passed legibility filter, offer Model and Connector anyway
+            // Fallback: if no planes passed legibility, offer both anyway
             // (user may be at an oblique angle — better to have a plane than none)
             if (candidates.Count == 0)
             {
-                candidates.Add(new PlaneResult(modelPlane, PlaneMode.Model, "Model"));
-                if (!connectorIsDuplicate)
-                {
-                    var connPlane = Plane.CreateByNormalAndOrigin(connNormal, anchor);
-                    candidates.Add(new PlaneResult(connPlane, PlaneMode.Connector, "Connector"));
-                }
+                candidates.Add(new PlaneResult(planeA, PlaneMode.ConnectorA, "Plane A"));
+                if (!bIsDuplicate)
+                    candidates.Add(new PlaneResult(planeB, PlaneMode.ConnectorB, "Plane B"));
             }
 
             return candidates;
@@ -123,28 +112,11 @@ namespace FabDims3D.Core
         }
 
         /// <summary>
-        /// Quantizes a direction vector to the nearest project axis (±X, ±Y, ±Z).
-        /// Used for Model plane mode — snaps the view direction onto the closest axis.
-        /// </summary>
-        public static XYZ QuantizeToProjectAxis(XYZ direction)
-        {
-            double ax = Math.Abs(direction.X);
-            double ay = Math.Abs(direction.Y);
-            double az = Math.Abs(direction.Z);
-
-            if (ax >= ay && ax >= az)
-                return direction.X >= 0 ? XYZ.BasisX : -XYZ.BasisX;
-            if (ay >= ax && ay >= az)
-                return direction.Y >= 0 ? XYZ.BasisY : -XYZ.BasisY;
-            return direction.Z >= 0 ? XYZ.BasisZ : -XYZ.BasisZ;
-        }
-
-        /// <summary>
         /// Checks if a plane with the given normal would produce legible dimensions
         /// when viewed from the given direction. A plane whose normal is near-perpendicular
         /// to the view direction appears edge-on and is illegible.
         ///
-        /// Threshold: |dot(normal, viewDir)| > 0.15 (~81° from edge-on).
+        /// Threshold: |dot(normal, viewDir)| > 0.15 (~81 deg from edge-on).
         /// </summary>
         public static bool IsLegibleInView(XYZ planeNormal, XYZ viewDirection)
         {

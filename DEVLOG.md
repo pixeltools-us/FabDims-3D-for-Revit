@@ -51,3 +51,17 @@ Six files written in one session. FittingTypeResolver classifies FabParts by con
 **Technical:** `ConnectorType.PhysicalConn` doesn't exist in the Revit API — the PLAN.md spec was wrong. Fixed by testing `CoordinateSystem` access directly (try/catch). Blind flanges and end caps throw `InvalidOperationException` on CS access — this catches them all regardless of enum values. DC3D `FlushBuffer` takes 9 parameters including explicit `VertexFormat` and `VertexFormatBits` — the 6-parameter overload doesn't exist.
 **Story:** The whole phase — six files, three build targets, zero errors — took one session. The hardest part was API signatures that don't match any documentation.
 **Process:** Opus wrote all code directly. Haiku agent handled API research. Three build errors on first attempt, all API naming mismatches. Fixed in one pass.
+
+## 2026-02-28 — Phase 0-C: Code Hardening + v0.9.0
+
+DC3D memory leak fixed. PlanePreviewServer was creating new VertexBuffer/IndexBuffer every frame and never disposing them. Buffers are now cached as fields, rebuilt only when geometry changes or Revit invalidates them, disposed on unregister. Research confirmed FlushBuffer does NOT take ownership — the SDK sample caches buffers across frames and so does RevitLookup.
+
+Thread safety added. Revit's DC3D docs confirm GetBoundingBox can run on a different thread than RenderScene. Added `_stateLock` following RevitLookup's pattern. State is snapshotted inside the lock, rendering happens with stable local copies.
+
+Null guard on PlaneSelector.GetCandidates, try-catch on AnchorComputer's elbow/tee methods (same pattern as GetPhysicalConnectors — CS access can throw on degenerate fittings). Reactivation guard in App.cs prevents idle counter from incrementing while ExternalEvent is in flight.
+
+GPL v3 for the GitHub repo. Paid App Store version will ship under a separate proprietary license on a separate branch.
+
+**Technical:** DC3D buffers implement IDisposable but FlushBuffer is a read — caller retains ownership. Cache + IsValid() check per frame is the correct pattern.
+**Story:** Three audits, five code fixes, one license decision. The boring work that separates a prototype from a release candidate.
+**Process:** Research agents confirmed both DC3D assumptions before writing a line of code. Both answered correctly.
