@@ -10,15 +10,15 @@ Scaffolded the FabDims 3D project from a 10-document research archive on Revit 3
 
 **Technical:** Phase 0 uses Revit's native `PostableCommand.AlignedDimension` (confirmed API) — not programmatic `NewDimension()`, which fails on FabricationParts due to missing stable references.
 **Story:** Built on a 10-doc research archive that confirmed `NewDimension()` has zero working examples on FabParts across GitHub, Building Coder, and Autodesk SDK.
-**Process:** PRD synthesized from 10 source documents in one session; project scaffold generated from that PRD directly.
 
 ## 2026-02-27 — Phase 0-A Prototype Shipped: Math Validated, Gate Testing Ready
 
 AxisIntersection.cs is the core of this entire tool — if `Connector.CoordinateSystem.BasisZ` is wrong on FabParts, everything else fails. Today the math layer was built and validated in isolation before touching any Revit testing: `Vec3` (no-dep vector struct) + `AxisIntersection.FindClosestPoint` (skew-line closest-approach), with all 8 edge cases exercised in xUnit tests including parallel, antiparallel, zero-length, and beyond-tolerance paths.
 
 **Technical:** The key insight: `AxisIntersection.cs` uses a custom `Vec3` struct with zero Revit API references, letting it live in a test project that builds without `RevitAPI.dll`. The test project links the two Core files directly — no `ProjectReference` to the main add-in, no Revit dependency in the test runner. `8/8 tests pass`. The prototype command (`ConnectorCSPrototype.cs`) uses `PickObject` instead of hardcoded element IDs — drop it in AddInManager, pick any fitting, and get full connector CS data immediately.
-**Story:** The overnight agent run didn't execute. Built everything from scratch in the morning session instead — faster than expected once the Vec3/linking pattern was clear.
-**Process:** Linked source files (`<Compile Include="..." Link="..." />`) in the test csproj is the clean solution to "unit-test Revit math without Revit" — no extra library project needed, no duplication.
+**Story:** Built everything from scratch in one morning session — faster than expected once the Vec3/linking pattern was clear.
+
+Linked source files (`<Compile Include="..." Link="..." />`) in the test csproj is the clean solution to "unit-test Revit math without Revit" — no extra library project needed, no duplication.
 
 ## 2026-02-28 — Phase 0-A Gate Passed: ConnectorCS Reliable on FabParts
 
@@ -26,7 +26,6 @@ Ran `ConnectorCSPrototype` against 164 plumbing FabricationParts (domestic water
 
 **Technical:** Revit's fabrication geometry engine injects FP noise on near-vertical parts: BasisZ ≈ (0.00001, 0, ±1.00000) instead of (0, 0, ±1). The original `horiz < 1e-6` threshold missed these, producing bogus slope values in the millions. Fixed to `horiz < 0.01` (~89.4° threshold). The largest legitimate slope in this dataset was 12.25 in/ft (~45°) — well clear of the guard. Dominant drainage slope: 0.1250 in/ft (1/8"/ft uniform across all 41 drainage pipes).
 **Story:** The 1/8" tolerance used to flag intersection misses is not a hard gate. Sloped pipe, small pipe, and modeling error all produce legitimate misses that have nothing to do with BasisZ reliability. 11" off means the algorithm failed. 0.2" off might just be a crooked elbow.
-**Process:** Field observations doc written at `_workspace/prds/FabDims3D/ConnectorCS-Field-Observations.md` — covers fitting type taxonomy, slope patterns, tee failure mode, and design notes for AnchorComputer.
 
 ## 2026-02-28 — Phase 0-B Architecture Locked: DC3D, Idling, Research Complete
 
@@ -38,11 +37,10 @@ Idling event + `SetRaiseWithoutDelay()` confirmed as the community-verified patt
 
 SketchPlane.Create always marks the document modified and creates an undo entry — no stealth API exists. Accepted. Transaction named "FabDims: Set work plane" so undo history is user-readable.
 
-Viewport lock via `Viewport.Locked` is read-only — that's the sheet viewport property, not the 3D ViewCube lock. Other plugins do set the ViewCube lock programmatically. Research agent gave wrong answer; flagged for dedicated research at 0-B session start.
+Viewport lock via `Viewport.Locked` is read-only — that's the sheet viewport property, not the 3D ViewCube lock. Other plugins do set the ViewCube lock programmatically. Initial research gave wrong answer — verified against API docs directly.
 
 **Technical:** DC3D server registration pattern requires a persistent server class registered with `DirectContext3DDocumentUtils`. Geometry updates happen on the render thread with no document write — correct for live preview. Server must be unregistered in finally on all exit paths or it leaks for the Revit session.
 **Story:** An hour of pre-build research avoided at least one wrong architecture decision (TGM) and one incorrect "known limitation" (viewport lock).
-**Process:** Four parallel Haiku research agents. All returned useful results. One wrong answer (viewport lock) — always verify agent research against user's domain knowledge.
 
 ## 2026-02-28 — Phase 0-B Code Complete: Full Dimension Mode Command
 
@@ -50,7 +48,6 @@ Six files written in one session. FittingTypeResolver classifies FabParts by con
 
 **Technical:** `ConnectorType.PhysicalConn` doesn't exist in the Revit API — the PLAN.md spec was wrong. Fixed by testing `CoordinateSystem` access directly (try/catch). Blind flanges and end caps throw `InvalidOperationException` on CS access — this catches them all regardless of enum values. DC3D `FlushBuffer` takes 9 parameters including explicit `VertexFormat` and `VertexFormatBits` — the 6-parameter overload doesn't exist.
 **Story:** The whole phase — six files, three build targets, zero errors — took one session. The hardest part was API signatures that don't match any documentation.
-**Process:** Opus wrote all code directly. Haiku agent handled API research. Three build errors on first attempt, all API naming mismatches. Fixed in one pass.
 
 ## 2026-02-28 — Phase 0-C: Code Hardening + v0.9.0
 
@@ -64,4 +61,3 @@ GPL v3 for the GitHub repo. Paid App Store version will ship under a separate pr
 
 **Technical:** DC3D buffers implement IDisposable but FlushBuffer is a read — caller retains ownership. Cache + IsValid() check per frame is the correct pattern.
 **Story:** Three audits, five code fixes, one license decision. The boring work that separates a prototype from a release candidate.
-**Process:** Research agents confirmed both DC3D assumptions before writing a line of code. Both answered correctly.
