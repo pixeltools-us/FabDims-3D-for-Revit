@@ -4,7 +4,7 @@ Free, open-source 3D dimensioning for MEP fabrication spools in Revit.
 
 ## What It Does
 
-FabDims 3D eliminates the work-plane friction that makes 3D dimensioning painful for fabrication detailers. Instead of manually setting and aligning work planes before each dimension, the tool reads the fabrication part's connector coordinate system and sets the active work plane automatically — then activates Revit's native Aligned Dimension command so you place dimensions as normal.
+Revit has no native way to dimension fabrication parts in 3D views. FabDims 3D fixes that. It reads the connector coordinate system from each fabrication fitting, sets the correct work plane automatically, and activates Revit's native Aligned Dimension command — so you can place accurate dimensions in 3D without ever touching a work plane manually.
 
 **Phase 0 (current):** Work-plane control mode — click a fabrication part, toggle plane orientation, place native Revit dimensions.
 

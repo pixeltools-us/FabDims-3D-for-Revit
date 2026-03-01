@@ -22,9 +22,10 @@ artifacts/
 FabDims3D.bundle/
 FabDims3D.bundle.zip
 
-# Claude Code local settings and developer workflow files
+# Local settings and developer workflow files
 .claude/
 CLAUDE.md
+PLAN.md
 push.ps1
 
 # Developer-only scripts and notes (not part of the product)
