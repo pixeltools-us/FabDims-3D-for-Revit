@@ -28,6 +28,7 @@ namespace FabDims3D
         private static int _idleCyclesWithNoDimension;
         private static bool _dimensionPlacedThisCycle;
         private static bool _anyDimensionPlaced;
+        private static bool _reactivateInProgress;
         private const int EscapeIdleThreshold = 12;
         /// <summary>
         /// Number of idle cycles after which we stop calling SetRaiseWithoutDelay.
@@ -127,11 +128,13 @@ namespace FabDims3D
                 _anyDimensionPlaced = true;
 
                 DeactivateCycle();
+                _reactivateInProgress = true;
                 _reactivateEvent?.Raise();
                 return;
             }
 
-            _idleCyclesWithNoDimension++;
+            if (!_reactivateInProgress)
+                _idleCyclesWithNoDimension++;
 
             if (_idleCyclesWithNoDimension >= EscapeIdleThreshold)
             {
@@ -186,6 +189,7 @@ namespace FabDims3D
 
             public void Execute(UIApplication app)
             {
+                _reactivateInProgress = false;
                 try
                 {
                     // Issue #3 fix: directly execute the Dimension Mode workflow instead of

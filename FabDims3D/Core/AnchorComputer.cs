@@ -73,23 +73,30 @@ namespace FabDims3D.Core
             if (connectors.Count < 2)
                 return ComputeCentroidAnchor(connectors, lowConfidence: true);
 
-            var cs0 = connectors[0].CoordinateSystem;
-            var cs1 = connectors[1].CoordinateSystem;
+            try
+            {
+                var cs0 = connectors[0].CoordinateSystem;
+                var cs1 = connectors[1].CoordinateSystem;
 
-            // Negate BasisZ: connectors point outward, we need inward rays toward fitting center
-            var result = AxisIntersection.FindClosestPoint(
-                new Vec3(cs0.Origin.X, cs0.Origin.Y, cs0.Origin.Z),
-                new Vec3(-cs0.BasisZ.X, -cs0.BasisZ.Y, -cs0.BasisZ.Z),
-                new Vec3(cs1.Origin.X, cs1.Origin.Y, cs1.Origin.Z),
-                new Vec3(-cs1.BasisZ.X, -cs1.BasisZ.Y, -cs1.BasisZ.Z));
+                // Negate BasisZ: connectors point outward, we need inward rays toward fitting center
+                var result = AxisIntersection.FindClosestPoint(
+                    new Vec3(cs0.Origin.X, cs0.Origin.Y, cs0.Origin.Z),
+                    new Vec3(-cs0.BasisZ.X, -cs0.BasisZ.Y, -cs0.BasisZ.Z),
+                    new Vec3(cs1.Origin.X, cs1.Origin.Y, cs1.Origin.Z),
+                    new Vec3(-cs1.BasisZ.X, -cs1.BasisZ.Y, -cs1.BasisZ.Z));
 
-            if (result.IsParallel || result.HasZeroDirection)
+                if (result.IsParallel || result.HasZeroDirection)
+                    return ComputeCentroidAnchor(connectors, lowConfidence: true);
+
+                return new AnchorResult(
+                    new XYZ(result.Midpoint.X, result.Midpoint.Y, result.Midpoint.Z),
+                    result.ExceedsDistanceTolerance,
+                    result.Distance);
+            }
+            catch
+            {
                 return ComputeCentroidAnchor(connectors, lowConfidence: true);
-
-            return new AnchorResult(
-                new XYZ(result.Midpoint.X, result.Midpoint.Y, result.Midpoint.Z),
-                result.ExceedsDistanceTolerance,
-                result.Distance);
+            }
         }
 
         /// <summary>
@@ -101,44 +108,51 @@ namespace FabDims3D.Core
             if (connectors.Count < 3)
                 return ComputeCentroidAnchor(connectors, lowConfidence: true);
 
-            // Find most antiparallel pair (run connectors)
-            double bestDot = double.MaxValue;
-            int bestI = 0, bestJ = 1;
-
-            for (int i = 0; i < connectors.Count; i++)
+            try
             {
-                for (int j = i + 1; j < connectors.Count; j++)
+                // Find most antiparallel pair (run connectors)
+                double bestDot = double.MaxValue;
+                int bestI = 0, bestJ = 1;
+
+                for (int i = 0; i < connectors.Count; i++)
                 {
-                    double dot = FittingTypeResolver.ComputeBasisZDot(connectors[i], connectors[j]);
-                    if (dot < bestDot)
+                    for (int j = i + 1; j < connectors.Count; j++)
                     {
-                        bestDot = dot;
-                        bestI = i;
-                        bestJ = j;
+                        double dot = FittingTypeResolver.ComputeBasisZDot(connectors[i], connectors[j]);
+                        if (dot < bestDot)
+                        {
+                            bestDot = dot;
+                            bestI = i;
+                            bestJ = j;
+                        }
                     }
                 }
+
+                if (bestDot > -0.5)
+                    return ComputeCentroidAnchor(connectors, lowConfidence: true);
+
+                // Intersect the run pair rays
+                var cs0 = connectors[bestI].CoordinateSystem;
+                var cs1 = connectors[bestJ].CoordinateSystem;
+
+                var result = AxisIntersection.FindClosestPoint(
+                    new Vec3(cs0.Origin.X, cs0.Origin.Y, cs0.Origin.Z),
+                    new Vec3(-cs0.BasisZ.X, -cs0.BasisZ.Y, -cs0.BasisZ.Z),
+                    new Vec3(cs1.Origin.X, cs1.Origin.Y, cs1.Origin.Z),
+                    new Vec3(-cs1.BasisZ.X, -cs1.BasisZ.Y, -cs1.BasisZ.Z));
+
+                if (result.IsParallel || result.HasZeroDirection)
+                    return ComputeCentroidAnchor(connectors, lowConfidence: true);
+
+                return new AnchorResult(
+                    new XYZ(result.Midpoint.X, result.Midpoint.Y, result.Midpoint.Z),
+                    result.ExceedsDistanceTolerance,
+                    result.Distance);
             }
-
-            if (bestDot > -0.5)
+            catch
+            {
                 return ComputeCentroidAnchor(connectors, lowConfidence: true);
-
-            // Intersect the run pair rays
-            var cs0 = connectors[bestI].CoordinateSystem;
-            var cs1 = connectors[bestJ].CoordinateSystem;
-
-            var result = AxisIntersection.FindClosestPoint(
-                new Vec3(cs0.Origin.X, cs0.Origin.Y, cs0.Origin.Z),
-                new Vec3(-cs0.BasisZ.X, -cs0.BasisZ.Y, -cs0.BasisZ.Z),
-                new Vec3(cs1.Origin.X, cs1.Origin.Y, cs1.Origin.Z),
-                new Vec3(-cs1.BasisZ.X, -cs1.BasisZ.Y, -cs1.BasisZ.Z));
-
-            if (result.IsParallel || result.HasZeroDirection)
-                return ComputeCentroidAnchor(connectors, lowConfidence: true);
-
-            return new AnchorResult(
-                new XYZ(result.Midpoint.X, result.Midpoint.Y, result.Midpoint.Z),
-                result.ExceedsDistanceTolerance,
-                result.Distance);
+            }
         }
 
         /// <summary>

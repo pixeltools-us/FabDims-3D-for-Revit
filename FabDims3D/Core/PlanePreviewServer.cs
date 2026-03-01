@@ -14,21 +14,38 @@ namespace FabDims3D.Core
     ///
     /// CRITICAL: With PositionColored vertices, NEVER call effect.SetColor() / effect.SetDiffuseColor() —
     /// it overrides vertex colors producing all-black geometry. Leave EffectInstance at defaults.
+    ///
+    /// Thread safety: GetBoundingBox() can be called on a different thread than RenderScene().
+    /// All shared state access is protected by _stateLock. Pattern follows RevitLookup's
+    /// MeshVisualizationServer.cs.
+    ///
+    /// Buffer lifetime: FlushBuffer() does NOT take ownership. Buffers are cached as fields,
+    /// rebuilt only when geometry changes or IsValid() returns false, and disposed on unregister.
     /// </summary>
     public class PlanePreviewServer : IDirectContext3DServer
     {
         private static readonly Guid ServerId = new Guid("A3B7C8D9-1234-5678-9ABC-DEF012345678");
+
+        // Thread synchronization — GetBoundingBox can run on a different thread than RenderScene
+        private readonly object _stateLock = new object();
 
         // Current plane state (set by command, read by RenderScene)
         private Plane _plane;
         private double _size = 2.0; // half-size in feet
         private bool _visible;
         private PlaneMode _mode;
+        private bool _geometryDirty;
+
+        // Cached GPU buffers — rebuilt only when _geometryDirty or IsValid() returns false
+        private VertexBuffer _vertexBuffer;
+        private IndexBuffer _indexBuffer;
+        private VertexFormat _vertexFormat;
+        private EffectInstance _effectInstance;
 
         // Color per mode
-        private static readonly ColorWithTransparency ColorModel = MakeColor(0, 120, 215);       // Blue
-        private static readonly ColorWithTransparency ColorConnector = MakeColor(0, 180, 80);     // Green
-        private static readonly ColorWithTransparency ColorDimension = MakeColor(200, 120, 0);    // Orange
+        private static readonly ColorWithTransparency ColorConnectorA = MakeColor(0, 120, 215);    // Blue
+        private static readonly ColorWithTransparency ColorConnectorB = MakeColor(0, 180, 80);     // Green
+        private static readonly ColorWithTransparency ColorDimension = MakeColor(200, 120, 0);     // Orange
 
         /// <summary>
         /// Sets the plane to display and marks buffers dirty.
@@ -36,10 +53,14 @@ namespace FabDims3D.Core
         /// </summary>
         public void SetPlane(Plane plane, PlaneMode mode, double halfSize = 2.0)
         {
-            _plane = plane;
-            _mode = mode;
-            _size = halfSize;
-            _visible = true;
+            lock (_stateLock)
+            {
+                _plane = plane;
+                _mode = mode;
+                _size = halfSize;
+                _visible = true;
+                _geometryDirty = true;
+            }
         }
 
         /// <summary>
@@ -47,7 +68,10 @@ namespace FabDims3D.Core
         /// </summary>
         public void Hide()
         {
-            _visible = false;
+            lock (_stateLock)
+            {
+                _visible = false;
+            }
         }
 
         // ── IDirectContext3DServer implementation ─────────────────────────────────
@@ -65,13 +89,23 @@ namespace FabDims3D.Core
 
         public Outline GetBoundingBox(View dBView)
         {
+            Plane plane;
+            bool visible;
+            double size;
+
+            lock (_stateLock)
+            {
+                plane = _plane;
+                visible = _visible;
+                size = _size;
+            }
+
             // Issue #8 fix: return minimal outline when invisible to avoid wasting culling.
-            // Previous 2000x2000x2000 ft box caused Revit to consider this server for all views.
-            if (_plane == null || !_visible)
+            if (plane == null || !visible)
                 return new Outline(XYZ.Zero, new XYZ(0.001, 0.001, 0.001));
 
-            var o = _plane.Origin;
-            double s = _size + 1;
+            var o = plane.Origin;
+            double s = size + 1;
             return new Outline(
                 new XYZ(o.X - s, o.Y - s, o.Z - s),
                 new XYZ(o.X + s, o.Y + s, o.Z + s));
@@ -91,17 +125,52 @@ namespace FabDims3D.Core
             if (v3d.IsPerspective)
                 return false;
 
-            return _visible;
+            lock (_stateLock)
+            {
+                return _visible;
+            }
         }
 
         public void RenderScene(View dBView, DisplayStyle displayStyle)
         {
-            if (_plane == null || !_visible)
+            Plane plane;
+            bool visible;
+            double size;
+            PlaneMode mode;
+            bool needsRebuild;
+
+            lock (_stateLock)
+            {
+                plane = _plane;
+                visible = _visible;
+                size = _size;
+                mode = _mode;
+                needsRebuild = _geometryDirty || !BuffersValid();
+            }
+
+            if (plane == null || !visible)
                 return;
 
             try
             {
-                DrawWireframePlane(dBView);
+                if (needsRebuild)
+                {
+                    DisposeBuffers();
+                    BuildBuffers(plane, mode, size);
+
+                    lock (_stateLock)
+                    {
+                        _geometryDirty = false;
+                    }
+                }
+
+                if (_vertexBuffer != null && _indexBuffer != null &&
+                    _vertexFormat != null && _effectInstance != null)
+                {
+                    int lineCount = 6; // 4 border + 2 crosshair
+                    DrawContext.FlushBuffer(_vertexBuffer, 8, _indexBuffer, 12,
+                        _vertexFormat, _effectInstance, PrimitiveType.LineList, 0, lineCount);
+                }
             }
             catch
             {
@@ -109,44 +178,40 @@ namespace FabDims3D.Core
             }
         }
 
-        private void DrawWireframePlane(View dBView)
+        private void BuildBuffers(Plane plane, PlaneMode mode, double size)
         {
-            var origin = _plane.Origin;
-            var xAxis = _plane.XVec;
-            var yAxis = _plane.YVec;
+            var origin = plane.Origin;
+            var xAxis = plane.XVec;
+            var yAxis = plane.YVec;
 
             // Four corners of the plane quad
-            var c0 = origin + xAxis * (-_size) + yAxis * (-_size);
-            var c1 = origin + xAxis * _size + yAxis * (-_size);
-            var c2 = origin + xAxis * _size + yAxis * _size;
-            var c3 = origin + xAxis * (-_size) + yAxis * _size;
+            var c0 = origin + xAxis * (-size) + yAxis * (-size);
+            var c1 = origin + xAxis * size + yAxis * (-size);
+            var c2 = origin + xAxis * size + yAxis * size;
+            var c3 = origin + xAxis * (-size) + yAxis * size;
 
-            // Also draw cross-hairs through center for orientation clarity
-            var xNeg = origin + xAxis * (-_size);
-            var xPos = origin + xAxis * _size;
-            var yNeg = origin + yAxis * (-_size);
-            var yPos = origin + yAxis * _size;
+            // Cross-hairs through center for orientation clarity
+            var xNeg = origin + xAxis * (-size);
+            var xPos = origin + xAxis * size;
+            var yNeg = origin + yAxis * (-size);
+            var yPos = origin + yAxis * size;
 
             // Pick color based on mode
-            var color = _mode switch
+            var color = mode switch
             {
-                PlaneMode.Connector => ColorConnector,
+                PlaneMode.ConnectorA => ColorConnectorA,
+                PlaneMode.ConnectorB => ColorConnectorB,
                 PlaneMode.Dimension => ColorDimension,
-                _ => ColorModel,
+                _ => ColorConnectorA,
             };
 
-            // Vertices: 4 corners + 4 crosshair endpoints = 8 vertices
-            // But corner vertices are reused for crosshairs:
-            // c0=corner0, c1=corner1, c2=corner2, c3=corner3
-            // xNeg=midLeft, xPos=midRight, yNeg=midBottom, yPos=midTop
+            // 8 vertices: 4 corners + 4 crosshair endpoints
             int vertexCount = 8;
-            int indexCount = 12; // 4 border lines + 2 crosshair lines = 6 lines × 2 indices
+            int indexCount = 12; // 4 border lines + 2 crosshair lines = 6 lines x 2 indices
 
-            var vb = new VertexBuffer(vertexCount * VertexPositionColored.GetSizeInFloats());
-            var ib = new IndexBuffer(indexCount);
-
-            vb.Map(vertexCount * VertexPositionColored.GetSizeInFloats());
-            var vStream = vb.GetVertexStreamPositionColored();
+            _vertexBuffer = new VertexBuffer(vertexCount * VertexPositionColored.GetSizeInFloats());
+            _vertexBuffer.Map(vertexCount * VertexPositionColored.GetSizeInFloats());
+            var vStream = _vertexBuffer.GetVertexStreamPositionColored();
             vStream.AddVertex(new VertexPositionColored(c0, color));  // 0
             vStream.AddVertex(new VertexPositionColored(c1, color));  // 1
             vStream.AddVertex(new VertexPositionColored(c2, color));  // 2
@@ -155,10 +220,11 @@ namespace FabDims3D.Core
             vStream.AddVertex(new VertexPositionColored(xPos, color)); // 5
             vStream.AddVertex(new VertexPositionColored(yNeg, color)); // 6
             vStream.AddVertex(new VertexPositionColored(yPos, color)); // 7
-            vb.Unmap();
+            _vertexBuffer.Unmap();
 
-            ib.Map(indexCount);
-            var iStream = ib.GetIndexStreamLine();
+            _indexBuffer = new IndexBuffer(indexCount);
+            _indexBuffer.Map(indexCount);
+            var iStream = _indexBuffer.GetIndexStreamLine();
             // Border: c0→c1, c1→c2, c2→c3, c3→c0
             iStream.AddLine(new IndexLine(0, 1));
             iStream.AddLine(new IndexLine(1, 2));
@@ -167,17 +233,38 @@ namespace FabDims3D.Core
             // Crosshairs: xNeg→xPos, yNeg→yPos
             iStream.AddLine(new IndexLine(4, 5));
             iStream.AddLine(new IndexLine(6, 7));
-            ib.Unmap();
+            _indexBuffer.Unmap();
 
             var formatBits = VertexFormatBits.PositionColored;
-            var vertexFormat = new VertexFormat(formatBits);
-            var effect = new EffectInstance(formatBits);
+            _vertexFormat = new VertexFormat(formatBits);
+            _effectInstance = new EffectInstance(formatBits);
             // CRITICAL: Do NOT call effect.SetColor() with PositionColored — produces black geometry.
-            // Leave EffectInstance at defaults. Vertex colors handle it.
+        }
 
-            int lineCount = indexCount / 2; // 6 lines
-            DrawContext.FlushBuffer(vb, vertexCount, ib, indexCount, vertexFormat, effect,
-                PrimitiveType.LineList, 0, lineCount);
+        /// <summary>
+        /// Returns true if all cached buffers exist and are still valid (not invalidated by device reset).
+        /// </summary>
+        private bool BuffersValid()
+        {
+            return _vertexBuffer != null && _vertexBuffer.IsValid()
+                && _indexBuffer != null && _indexBuffer.IsValid()
+                && _vertexFormat != null && _vertexFormat.IsValid()
+                && _effectInstance != null && _effectInstance.IsValid();
+        }
+
+        /// <summary>
+        /// Disposes all cached GPU buffers and nulls the references.
+        /// </summary>
+        private void DisposeBuffers()
+        {
+            try { _vertexBuffer?.Dispose(); } catch { }
+            try { _indexBuffer?.Dispose(); } catch { }
+            try { _vertexFormat?.Dispose(); } catch { }
+            try { _effectInstance?.Dispose(); } catch { }
+            _vertexBuffer = null;
+            _indexBuffer = null;
+            _vertexFormat = null;
+            _effectInstance = null;
         }
 
         // ── Registration helpers ─────────────────────────────────────────────────
@@ -199,13 +286,20 @@ namespace FabDims3D.Core
         }
 
         /// <summary>
-        /// Unregisters this server. Call in finally block on all exit paths.
+        /// Unregisters this server and disposes all cached buffers.
+        /// Call in finally block on all exit paths.
         /// </summary>
         public void Unregister()
         {
             try
             {
-                _visible = false;
+                lock (_stateLock)
+                {
+                    _visible = false;
+                }
+
+                DisposeBuffers();
+
                 var service = ExternalServiceRegistry.GetService(
                     ExternalServices.BuiltInExternalServices.DirectContext3DService) as MultiServerService;
                 if (service == null) return;

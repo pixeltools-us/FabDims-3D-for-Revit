@@ -54,7 +54,11 @@ FabDims 3D does not collect, transmit, or store any personal data. See the [Priv
 
 ## License
 
-TBD — free and open source. License to be determined before first release.
+This project is licensed under the [GNU General Public License v3.0](LICENSE).
+
+You are free to use, modify, and distribute this software under the terms of GPL v3. See the [LICENSE](LICENSE) file for full details.
+
+A separately licensed paid version with additional features is available on the [Autodesk App Store](https://apps.autodesk.com).
 
 ---
 
