@@ -38,6 +38,32 @@ namespace FabDims3D.Commands
     [Transaction(TransactionMode.Manual)]
     public class DimensionModeCommand : ExternalCommand
     {
+        // ── Session-level baseline for orphan SketchPlane cleanup (Fix B) ────
+        // Captured once on the FIRST invocation of ExecuteFromEvent per dimension
+        // cycle and kept across reactivations. This lets the final cleanup identify
+        // ALL SPs created during the entire session — including copies made by the
+        // native AlignedDimension command and "rollover" actives from prior cycles.
+        private static HashSet<ElementId> _sessionBaseline;
+
+        /// <summary>
+        /// Runs orphan cleanup using the session baseline and resets the baseline.
+        /// Called on full cycle exit — either from the finally block in ExecuteFromEvent
+        /// (user escaped the outer loop) or from App when the idle threshold fires
+        /// (user escaped the native dimension command without placing dims).
+        /// </summary>
+        public static void FinalCleanupAndResetBaseline(Document doc, View3D view3D)
+        {
+            if (_sessionBaseline == null) return;
+            try
+            {
+                CleanupOrphanSketchPlanes(doc, view3D, _sessionBaseline);
+            }
+            finally
+            {
+                _sessionBaseline = null;
+            }
+        }
+
         public override void Execute()
         {
             // Ctrl+click → open settings/tools menu instead of Dimension Mode
@@ -150,6 +176,14 @@ namespace FabDims3D.Commands
                                 // Clear the pre-selection so Aligned Dimension starts clean
                                 uidoc.Selection.SetElementIds(new List<ElementId>());
 
+                                // Initialize session baseline if this is the first invocation
+                                if (_sessionBaseline == null)
+                                {
+                                    _sessionBaseline = new HashSet<ElementId>(
+                                        new FilteredElementCollector(doc)
+                                            .OfClass(typeof(SketchPlane)).ToElementIds());
+                                }
+
                                 ElementId dummyId = ElementId.InvalidElementId;
                                 if (SetWorkPlaneTracked(doc, view3D, inheritedPlane, ref dummyId))
                                 {
@@ -176,13 +210,28 @@ namespace FabDims3D.Commands
 
                 var previewServer = App.PreviewServer;
 
-                // Snapshot existing SketchPlanes before tool runs — used by orphan cleanup
-                var spBefore = new HashSet<ElementId>(
-                    new FilteredElementCollector(doc).OfClass(typeof(SketchPlane)).ToElementIds());
+                // ── Session-level baseline (Fix B) ──────────────────────────────
+                // On the FIRST invocation, snapshot all existing SketchPlanes.
+                // On reactivation cycles, keep using the original baseline so that
+                // the final cleanup can identify ALL SPs created during the entire
+                // session — including Revit's internal copies from view3D.SketchPlane
+                // assignment, and "rollover" actives from prior cycles.
+                if (_sessionBaseline == null)
+                {
+                    _sessionBaseline = new HashSet<ElementId>(
+                        new FilteredElementCollector(doc).OfClass(typeof(SketchPlane)).ToElementIds());
+                }
+
+                // Track whether AcceptAndLaunch was called (mid-cycle) or user
+                // escaped the outer loop (full exit). Exceptions also count as full exit.
+                bool launchedDimCommand = false;
 
                 try
                 {
-                    RunSelectionLoop(doc, uidoc, uiapp, view3D, previewServer);
+                    // Returns true if user accepted a plane (AcceptAndLaunch path),
+                    // false if user escaped the outer loop (full exit).
+                    launchedDimCommand = RunSelectionLoop(
+                        doc, uidoc, uiapp, view3D, previewServer);
                 }
                 finally
                 {
@@ -193,7 +242,22 @@ namespace FabDims3D.Commands
                     }
 
                     RestoreViewLock(doc, view3D, wasLocked, savedOrientation);
-                    CleanupOrphanSketchPlanes(doc, view3D, spBefore);
+
+                    if (launchedDimCommand)
+                    {
+                        // Mid-cycle: run partial cleanup against session baseline
+                        // to remove plane-cycling orphans. Don't reset the baseline —
+                        // more cycles may follow, and the native command hasn't
+                        // run yet (PostCommand is deferred).
+                        if (_sessionBaseline != null)
+                            CleanupOrphanSketchPlanes(doc, view3D, _sessionBaseline);
+                    }
+                    else
+                    {
+                        // Full exit (escape or exception): clean up ALL orphans from
+                        // the entire session and reset the baseline.
+                        FinalCleanupAndResetBaseline(doc, view3D);
+                    }
                 }
             }
             catch (Autodesk.Revit.Exceptions.OperationCanceledException)
@@ -211,7 +275,11 @@ namespace FabDims3D.Commands
 
         // ── Selection loop: outer (element pick) + inner (plane cycle) ────────────
 
-        private static void RunSelectionLoop(Document doc, UIDocument uidoc, UIApplication uiapp,
+        /// <returns>
+        /// True if AcceptAndLaunch was called (mid-cycle, native command pending),
+        /// false if user escaped the outer loop (full exit).
+        /// </returns>
+        private static bool RunSelectionLoop(Document doc, UIDocument uidoc, UIApplication uiapp,
             View3D view3D, PlanePreviewServer previewServer)
         {
             var filter = new FabPartOrDimFilter();
@@ -230,10 +298,10 @@ namespace FabDims3D.Commands
                 catch (Autodesk.Revit.Exceptions.OperationCanceledException)
                 {
                     // Escape from outer loop → exit tool entirely
-                    return;
+                    return false;
                 }
 
-                if (outerPick == null) return;
+                if (outerPick == null) return false;
                 var outerElement = doc.GetElement(outerPick.ElementId);
 
                 // ── Dimension picked → inherit plane, skip to ACCEPT ──────────
@@ -252,7 +320,7 @@ namespace FabDims3D.Commands
                             continue;
 
                         AcceptAndLaunch(uidoc, uiapp, previewServer, ref previousSketchPlaneId);
-                        return;
+                        return true;
                     }
                     // Couldn't read plane — fall through to re-pick
                     continue;
@@ -545,8 +613,11 @@ namespace FabDims3D.Commands
 
                 // ── ACCEPT: hide preview, subscribe events, launch dim command ─
                 AcceptAndLaunch(uidoc, uiapp, previewServer, ref previousSketchPlaneId);
-                return;
+                return true;
             }
+
+            // Should not be reached, but treat as full exit if it is
+            return false;
         }
 
         /// <summary>
@@ -694,8 +765,11 @@ namespace FabDims3D.Commands
         /// call — prevents the orphaned-SketchPlane accumulation that occurs when SketchPlane.Create()
         /// is called unconditionally.
         ///
-        /// The previousSketchPlaneId parameter is retained for call-site compatibility but is no
-        /// longer used to drive deletion; the cache owns all planes it vends.
+        /// Fix C (previous active SP cleanup): After assigning the new SP, checks whether the
+        /// previous active SP (from the last SetWorkPlaneTracked call) hosts any dimensions.
+        /// If it doesn't and wasn't in the session baseline (pre-existing), deletes it immediately.
+        /// This prevents the "rollover orphan" that accumulates once per tool invocation when
+        /// the old active SP falls into the next cycle's pre-existing bucket.
         /// </summary>
         private static bool SetWorkPlaneTracked(Document doc, View3D view3D, Plane plane,
             ref ElementId previousSketchPlaneId)
@@ -715,6 +789,14 @@ namespace FabDims3D.Commands
                             "SketchPlane element was not found after GetOrCreate.");
 
                     view3D.SketchPlane = sketchPlane;
+
+                    // ── Fix C: Clean up previous active SP immediately ──────────
+                    // When we assign a new SP to the view, the old one becomes
+                    // orphaned if it doesn't host any dimensions. Deleting it now
+                    // (in the same transaction) prevents it from rolling over into
+                    // the next cycle's "pre-existing" bucket.
+                    TryDeletePreviousSketchPlane(doc, previousSketchPlaneId, sketchPlaneId);
+
                     previousSketchPlaneId = sketchPlaneId;
 
                     txn.Commit();
@@ -730,6 +812,48 @@ namespace FabDims3D.Commands
                         $"Failed to set work plane:\n\n{ex.GetType().Name}: {ex.Message}");
                     return false;
                 }
+            }
+        }
+
+        /// <summary>
+        /// Attempts to delete a SketchPlane that is no longer active on the view.
+        /// Only deletes if:
+        ///   - The ID is valid and different from the new active SP
+        ///   - The element still exists in the document
+        ///   - It was NOT in the session baseline (i.e., it was created during this session)
+        ///   - It hosts zero Dimension dependents
+        ///
+        /// Must be called inside an open Transaction.
+        /// Swallows all exceptions — cleanup failure must never block the tool.
+        /// </summary>
+        private static void TryDeletePreviousSketchPlane(Document doc,
+            ElementId previousId, ElementId newActiveId)
+        {
+            try
+            {
+                if (previousId == null || previousId == ElementId.InvalidElementId)
+                    return;
+                if (previousId == newActiveId)
+                    return;
+
+                // Don't delete SPs that existed before the tool session started
+                if (_sessionBaseline != null && _sessionBaseline.Contains(previousId))
+                    return;
+
+                var prevSp = doc.GetElement(previousId) as SketchPlane;
+                if (prevSp == null) return;
+
+                // Check if it hosts any dimensions — if so, leave it alone
+                var dimFilter = new ElementClassFilter(typeof(Dimension));
+                var dependents = prevSp.GetDependentElements(dimFilter);
+                if (dependents != null && dependents.Count > 0)
+                    return;
+
+                doc.Delete(previousId);
+            }
+            catch
+            {
+                // Deletion failure is non-critical — the batch cleanup will catch it later
             }
         }
 

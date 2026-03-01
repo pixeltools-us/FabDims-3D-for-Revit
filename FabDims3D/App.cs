@@ -210,6 +210,11 @@ namespace FabDims3D
                     // User likely pressed Escape to exit the native dimension command
                     DeactivateCycle();
                     // Do NOT raise reactivate event — user wants to fully exit
+
+                    // Run final orphan cleanup for SPs created during the session,
+                    // including any created by the native AlignedDimension command
+                    // (which runs AFTER our cleanup in ExecuteFromEvent's finally block).
+                    RunFinalSketchPlaneCleanup();
                 }
             }
             catch (Exception ex)
@@ -218,6 +223,7 @@ namespace FabDims3D
                 if (ErrorLogger.IsInitialized)
                     ErrorLogger.Instance.Log(ex, "App.OnIdling");
                 DeactivateCycle();
+                RunFinalSketchPlaneCleanup();
             }
         }
 
@@ -264,6 +270,33 @@ namespace FabDims3D
             {
                 try { _cachedUiApp.Idling -= OnIdling; } catch { }
                 try { _cachedUiApp.Application.DocumentChanged -= OnDocumentChanged; } catch { }
+            }
+        }
+
+        /// <summary>
+        /// Runs final orphan SketchPlane cleanup using the session-level baseline.
+        /// Called from the Idling handler when the dimension cycle fully ends
+        /// (user escaped the native command) — this catches SPs created by the
+        /// native AlignedDimension command that run AFTER ExecuteFromEvent's cleanup.
+        /// </summary>
+        private static void RunFinalSketchPlaneCleanup()
+        {
+            try
+            {
+                if (_cachedUiApp == null) return;
+
+                var uidoc = _cachedUiApp.ActiveUIDocument;
+                if (uidoc == null) return;
+
+                var doc = uidoc.Document;
+                var view = doc.ActiveView as View3D;
+                if (view == null) return;
+
+                Commands.DimensionModeCommand.FinalCleanupAndResetBaseline(doc, view);
+            }
+            catch
+            {
+                // Cleanup must never crash the idle handler
             }
         }
 
