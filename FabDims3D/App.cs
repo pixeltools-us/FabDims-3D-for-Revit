@@ -26,6 +26,7 @@ namespace FabDims3D
         private static ExternalEvent _reactivateEvent;
         private static UIApplication _cachedUiApp;
         private static SettingsManager _settingsManager;
+        private static Autodesk.Revit.ApplicationServices.ControlledApplication _controlledApp;
 
         // ── Dimension cycle state ────────────────────────────────────────────────
         private static bool _dimensionCycleActive;
@@ -91,7 +92,9 @@ namespace FabDims3D
 
             // ── DC3D server: register in ApplicationInitialized (not here — service may not be ready) ──
             PreviewServer = new PlanePreviewServer();
-            Application.ControlledApplication.ApplicationInitialized += OnApplicationInitialized;
+            _controlledApp = Application.ControlledApplication;
+            _controlledApp.ApplicationInitialized += OnApplicationInitialized;
+            _controlledApp.DocumentClosed += OnDocumentClosed;
 
             // ── ExternalEvent for command re-activation ──────────────────────
             _reactivateEvent = ExternalEvent.Create(new ReactivateHandler());
@@ -105,6 +108,12 @@ namespace FabDims3D
         {
             try { KeyboardHook.Uninstall(); } catch { }
             try { PreviewServer?.Unregister(); } catch { }
+            try
+            {
+                if (_controlledApp != null)
+                    _controlledApp.DocumentClosed -= OnDocumentClosed;
+            }
+            catch { }
         }
 
         // ── ApplicationInitialized: register DC3D server ─────────────────────────
@@ -113,7 +122,18 @@ namespace FabDims3D
         {
             PreviewServer?.Register();
             // Unsubscribe — only need this once
-            Application.ControlledApplication.ApplicationInitialized -= OnApplicationInitialized;
+            _controlledApp.ApplicationInitialized -= OnApplicationInitialized;
+        }
+
+        // ── Document closed: clear SketchPlane cache ─────────────────────────────
+
+        /// <summary>
+        /// Clears the SketchPlaneCache when a document closes so that ElementIds from
+        /// the closed document do not pollute cache lookups in subsequently opened documents.
+        /// </summary>
+        private static void OnDocumentClosed(object sender, Autodesk.Revit.DB.Events.DocumentClosedEventArgs e)
+        {
+            Core.SketchPlaneCache.Clear();
         }
 
         // ── Dimension cycle management (called by DimensionModeCommand) ──────────
@@ -124,6 +144,10 @@ namespace FabDims3D
         /// </summary>
         public static void PrepareForDimensionCycle(UIApplication uiapp)
         {
+            // Guard against double-subscribe if called without an intervening DeactivateCycle
+            // (e.g., FD-05 pre-selection → ReactivateHandler → ExecuteFromEvent → FD-05 again)
+            if (_dimensionCycleActive) DeactivateCycle();
+
             _cachedUiApp = uiapp;
             _dimensionCycleActive = true;
             _idleCyclesWithNoDimension = 0;

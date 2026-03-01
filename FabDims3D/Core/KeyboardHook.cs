@@ -80,17 +80,18 @@ namespace FabDims3D.Core
         /// </summary>
         public static void Install()
         {
-            if (_hookId != IntPtr.Zero) return;
-
-            _revitProcessId = (uint)Process.GetCurrentProcess().Id;
+            if (_hookId != IntPtr.Zero) return; // double-install guard
 
             // Must keep a reference to the delegate to prevent GC collection
             _proc = HookCallback;
             using (var curProcess = Process.GetCurrentProcess())
-            using (var curModule = curProcess.MainModule)
             {
-                _hookId = SetWindowsHookEx(WH_KEYBOARD_LL, _proc,
-                    GetModuleHandle(curModule.ModuleName), 0);
+                _revitProcessId = (uint)curProcess.Id;
+                using (var curModule = curProcess.MainModule)
+                {
+                    _hookId = SetWindowsHookEx(WH_KEYBOARD_LL, _proc,
+                        GetModuleHandle(curModule.ModuleName), 0);
+                }
             }
         }
 
@@ -101,7 +102,9 @@ namespace FabDims3D.Core
         {
             if (_hookId != IntPtr.Zero)
             {
-                UnhookWindowsHookEx(_hookId);
+                if (!UnhookWindowsHookEx(_hookId))
+                    System.Diagnostics.Debug.WriteLine(
+                        $"[KeyboardHook] UnhookWindowsHookEx failed: {Marshal.GetLastWin32Error()}");
                 _hookId = IntPtr.Zero;
             }
             _proc = null;

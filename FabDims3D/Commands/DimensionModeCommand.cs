@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Autodesk.Revit.Attributes;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.DB.Fabrication;
@@ -87,6 +88,44 @@ namespace FabDims3D.Commands
                         "Perspective views cannot host dimensions. Switch to an orthographic view " +
                         "(ViewCube → right-click → Set to Orthographic).");
                     return;
+                }
+
+                // ── FD-05: Pre-selection shortcut ────────────────────────────────
+                // If the user had exactly one Dimension element selected before clicking
+                // the ribbon button, inherit its work plane and launch immediately —
+                // skipping the full plane-cycling workflow.
+                //
+                // A Dimension has no SketchPlane property. The plane is reconstructed
+                // geometrically: normal = view direction (all 3D dims are perpendicular
+                // to the view), origin = a point on the dim's Curve (anchors the plane
+                // at the correct depth). This matches the plane the dim was originally
+                // placed on.
+                {
+                    var preSelIds = uidoc.Selection.GetElementIds();
+                    if (preSelIds.Count == 1)
+                    {
+                        var preSelElem = doc.GetElement(preSelIds.First());
+                        if (preSelElem is Dimension preSelDim)
+                        {
+                            Plane inheritedPlane = TryGetDimensionPlane(preSelDim, view3D);
+                            if (inheritedPlane != null)
+                            {
+                                // Clear the pre-selection so Aligned Dimension starts clean
+                                uidoc.Selection.SetElementIds(new List<ElementId>());
+
+                                ElementId dummyId = ElementId.InvalidElementId;
+                                if (SetWorkPlaneTracked(doc, view3D, inheritedPlane, ref dummyId))
+                                {
+                                    App.PrepareForDimensionCycle(uiapp);
+                                    LaunchAlignedDimension(uiapp);
+                                }
+                                return;
+                            }
+                            // Plane reconstruction failed — fall through to normal workflow
+                        }
+                        // Not a Dimension — fall through to normal workflow
+                    }
+                    // 0 or 2+ selected, or no Dimension — fall through to normal workflow
                 }
 
                 // ── 3D view orientation lock save/restore ────────────────────────
@@ -264,7 +303,8 @@ namespace FabDims3D.Commands
                                     uidoc.UpdateAllOpenViews();
                                 }
 
-                                SetWorkPlaneTracked(doc, view3D, inheritedPlane, ref previousSketchPlaneId);
+                                if (!SetWorkPlaneTracked(doc, view3D, inheritedPlane, ref previousSketchPlaneId))
+                                    continue; // transaction failed — let user try again
                             }
                             accepted = true;
                             break;
@@ -515,12 +555,48 @@ namespace FabDims3D.Commands
         }
 
         /// <summary>
-        /// Creates a SketchPlane from the selected Plane, assigns it to the 3D view,
-        /// and deletes the previous SketchPlane to prevent orphan accumulation.
+        /// Reconstructs the work plane of an existing Dimension in a 3D view.
         ///
-        /// Order matters: create new → assign to view → delete old.
-        /// Revit refuses to delete a SketchPlane that is the view's active plane,
-        /// so we must detach the old one first by assigning the new one.
+        /// The Dimension class has no SketchPlane property. The plane is derived
+        /// geometrically:
+        ///   - Normal  = view direction (all dims in a 3D view are perpendicular to it)
+        ///   - Origin  = a point on the dimension's Curve (anchors the plane at the
+        ///               correct depth in the view)
+        ///
+        /// Returns null if the dimension has no Curve, or if the Curve is not bound
+        /// (e.g. SpotDimension), or if geometry retrieval fails.
+        /// </summary>
+        private static Plane TryGetDimensionPlane(Dimension dim, View3D view3D)
+        {
+            try
+            {
+                var curve = dim.Curve;
+                if (curve == null || !curve.IsBound) return null;
+
+                // Use the start point as the plane origin — this anchors the plane
+                // at the exact depth the dimension was placed at.
+                XYZ origin = curve.GetEndPoint(0);
+
+                // All dimensions in a 3D view are placed on a plane whose normal
+                // is the view direction. This is a Revit constraint, not an assumption.
+                XYZ normal = view3D.ViewDirection;
+
+                return Plane.CreateByNormalAndOrigin(normal, origin);
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// Finds or creates a SketchPlane matching the given Plane and assigns it to the 3D view.
+        /// Uses SketchPlaneCache to reuse existing planes rather than creating a new element every
+        /// call — prevents the orphaned-SketchPlane accumulation that occurs when SketchPlane.Create()
+        /// is called unconditionally.
+        ///
+        /// The previousSketchPlaneId parameter is retained for call-site compatibility but is no
+        /// longer used to drive deletion; the cache owns all planes it vends.
         /// </summary>
         private static bool SetWorkPlaneTracked(Document doc, View3D view3D, Plane plane,
             ref ElementId previousSketchPlaneId)
@@ -531,20 +607,17 @@ namespace FabDims3D.Commands
                 {
                     txn.Start();
 
-                    // 1. Create new SketchPlane
-                    var sketchPlane = SketchPlane.Create(doc, plane);
+                    // Find or create a SketchPlane matching the requested geometry.
+                    // SketchPlaneCache searches existing planes before creating a new element.
+                    var sketchPlaneId = SketchPlaneCache.GetOrCreate(doc, plane);
+                    var sketchPlane = doc.GetElement(sketchPlaneId) as SketchPlane;
+                    if (sketchPlane == null)
+                        throw new InvalidOperationException(
+                            "SketchPlane element was not found after GetOrCreate.");
 
-                    // 2. Assign to view (detaches old SketchPlane from view)
                     view3D.SketchPlane = sketchPlane;
+                    previousSketchPlaneId = sketchPlaneId;
 
-                    // 3. NOW delete the old one (no longer the view's active plane)
-                    if (previousSketchPlaneId != ElementId.InvalidElementId)
-                    {
-                        try { doc.Delete(previousSketchPlaneId); }
-                        catch { /* previous plane may have been deleted externally or has dependents */ }
-                    }
-
-                    previousSketchPlaneId = sketchPlane.Id;
                     txn.Commit();
                     return true;
                 }
