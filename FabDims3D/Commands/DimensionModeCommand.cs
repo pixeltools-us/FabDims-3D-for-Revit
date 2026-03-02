@@ -152,53 +152,6 @@ namespace FabDims3D.Commands
                     return;
                 }
 
-                // ── FD-05: Pre-selection shortcut ────────────────────────────────
-                // If the user had exactly one Dimension element selected before clicking
-                // the ribbon button, inherit its work plane and launch immediately —
-                // skipping the full plane-cycling workflow.
-                //
-                // A Dimension has no SketchPlane property. The plane is reconstructed
-                // geometrically: normal = view direction (all 3D dims are perpendicular
-                // to the view), origin = a point on the dim's Curve (anchors the plane
-                // at the correct depth). This matches the plane the dim was originally
-                // placed on.
-                {
-                    var preSelIds = uidoc.Selection.GetElementIds();
-
-                    if (preSelIds.Count == 1)
-                    {
-                        var preSelElem = doc.GetElement(preSelIds.First());
-                        if (preSelElem is Dimension preSelDim)
-                        {
-                            Plane inheritedPlane = TryGetDimensionPlane(preSelDim, view3D);
-                            if (inheritedPlane != null)
-                            {
-                                // Clear the pre-selection so Aligned Dimension starts clean
-                                uidoc.Selection.SetElementIds(new List<ElementId>());
-
-                                // Initialize session baseline if this is the first invocation
-                                if (_sessionBaseline == null)
-                                {
-                                    _sessionBaseline = new HashSet<ElementId>(
-                                        new FilteredElementCollector(doc)
-                                            .OfClass(typeof(SketchPlane)).ToElementIds());
-                                }
-
-                                ElementId dummyId = ElementId.InvalidElementId;
-                                if (SetWorkPlaneTracked(doc, view3D, inheritedPlane, ref dummyId))
-                                {
-                                    App.PrepareForDimensionCycle(uiapp);
-                                    LaunchAlignedDimension(uiapp);
-                                }
-                                return;
-                            }
-                            // Plane reconstruction failed — fall through to normal workflow
-                        }
-                        // Not a Dimension — fall through to normal workflow
-                    }
-                    // 0 or 2+ selected, or no Dimension — fall through to normal workflow
-                }
-
                 // ── 3D view orientation lock save/restore ────────────────────────
                 bool wasLocked = view3D.IsLocked;
                 ViewOrientation3D savedOrientation = null;
@@ -722,41 +675,6 @@ namespace FabDims3D.Commands
             }
             catch { /* SketchPlane may not be set */ }
             return null;
-        }
-
-        /// <summary>
-        /// Reconstructs the work plane of an existing Dimension in a 3D view.
-        ///
-        /// The Dimension class has no SketchPlane property. The plane is derived
-        /// geometrically:
-        ///   - Normal  = view direction (all dims in a 3D view are perpendicular to it)
-        ///   - Origin  = a point on the dimension's Curve (anchors the plane at the
-        ///               correct depth in the view)
-        ///
-        /// Returns null if the dimension has no Curve, or if the Curve is not bound
-        /// (e.g. SpotDimension), or if geometry retrieval fails.
-        /// </summary>
-        private static Plane TryGetDimensionPlane(Dimension dim, View3D view3D)
-        {
-            try
-            {
-                var curve = dim.Curve;
-                if (curve == null || !curve.IsBound) return null;
-
-                // Use the start point as the plane origin — this anchors the plane
-                // at the exact depth the dimension was placed at.
-                XYZ origin = curve.GetEndPoint(0);
-
-                // All dimensions in a 3D view are placed on a plane whose normal
-                // is the view direction. This is a Revit constraint, not an assumption.
-                XYZ normal = view3D.ViewDirection;
-
-                return Plane.CreateByNormalAndOrigin(normal, origin);
-            }
-            catch
-            {
-                return null;
-            }
         }
 
         /// <summary>
